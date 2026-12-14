@@ -1,0 +1,174 @@
+"""Modrinth API v2 HTTP 클라이언트 (Qt 비의존).
+
+참고: https://docs.modrinth.com/api/
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Callable, Iterator
+
+API_BASE = "https://api.modrinth.com/v2"
+# Modrinth는 식별 가능한 User-Agent를 요구합니다.
+USER_AGENT = "minecraft-mod-updater/1.0 (PySide6 desktop app)"
+TIMEOUT = 30
+HASH_BATCH = 500     # 해시 조회 1회당 최대 개수
+PROJECT_BATCH = 100  # /projects?ids= 1회당 최대 개수 (URL 길이 제한)
+
+ByteProgress = Callable[[int, int], None]  # (받은 바이트, 전체 바이트)
+
+
+class ModrinthError(Exception):
+    pass
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Windows의 Python 기본 인증서 설정으로는 cdn.modrinth.com 검증이 실패할 수 있어
+    OS 인증서 저장소(truststore) → certifi → 기본값 순으로 사용."""
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except ImportError:
+        pass
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+_opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_ssl_context()))
+
+
+# --------------------------------------------------------------------------- #
+# HTTP
+# --------------------------------------------------------------------------- #
+def _open(req: urllib.request.Request, timeout: float = TIMEOUT, retries: int = 3):
+    """요청 열기 + 429(rate limit) 재시도 + 에러를 ModrinthError로 통일."""
+    req.add_header("User-Agent", USER_AGENT)
+    for attempt in range(retries + 1):
+        try:
+            return _opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < retries:
+                try:
+                    wait = int(e.headers.get("X-Ratelimit-Reset") or 5)
+                except ValueError:
+                    wait = 5
+                time.sleep(min(max(wait, 1), 60))
+                continue
+            raise ModrinthError(f"HTTP {e.code} {e.reason}: {req.full_url}") from e
+        except urllib.error.URLError as e:
+            raise ModrinthError(f"네트워크 오류: {e.reason}") from e
+        except TimeoutError as e:
+            raise ModrinthError("요청 시간이 초과되었습니다.") from e
+    raise ModrinthError("요청 한도를 초과했습니다. 잠시 후 다시 시도하세요.")
+
+
+def _api(method: str, path: str, *, params: dict | None = None, body: dict | None = None):
+    url = API_BASE + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with _open(req) as resp:
+            return json.load(resp)
+    except OSError as e:  # 응답 읽는 중 끊김/타임아웃
+        raise ModrinthError(f"응답을 읽는 중 오류: {e}") from e
+
+
+def _chunks(items: list, size: int) -> Iterator[list]:
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+# --------------------------------------------------------------------------- #
+# 엔드포인트
+# --------------------------------------------------------------------------- #
+def get_release_versions() -> list[str]:
+    """정식 릴리스 마인크래프트 버전 목록 (최신순). GET /tag/game_version"""
+    tags = [t for t in _api("GET", "/tag/game_version") if t.get("version_type") == "release"]
+    tags.sort(key=lambda t: t.get("date", ""), reverse=True)
+    return [t["version"] for t in tags]
+
+
+def get_versions_by_hashes(hashes: list[str]) -> dict[str, dict]:
+    """파일 해시 -> 해당 파일이 속한 Version. POST /version_files"""
+    result: dict[str, dict] = {}
+    for chunk in _chunks(hashes, HASH_BATCH):
+        result.update(_api("POST", "/version_files", body={"hashes": chunk, "algorithm": "sha1"}))
+    return result
+
+
+def get_latest_versions_by_hashes(hashes: list[str], loaders: list[str], game_versions: list[str],
+                                  version_types: list[str] | None = None) -> dict[str, dict]:
+    """파일 해시 -> 조건에 맞는 최신 Version. POST /version_files/update
+
+    version_types: ["release"], ["release", "beta", "alpha"] 등. None이면 전체.
+    """
+    result: dict[str, dict] = {}
+    for chunk in _chunks(hashes, HASH_BATCH):
+        body = {"hashes": chunk, "algorithm": "sha1",
+                "loaders": loaders, "game_versions": game_versions}
+        if version_types:
+            body["version_types"] = version_types
+        result.update(_api("POST", "/version_files/update", body=body))
+    return result
+
+
+def get_projects(ids: list[str]) -> dict[str, dict]:
+    """프로젝트 id -> 프로젝트 정보(이름, 아이콘 등). GET /projects?ids=[...]"""
+    result: dict[str, dict] = {}
+    for chunk in _chunks(ids, PROJECT_BATCH):
+        for p in _api("GET", "/projects", params={"ids": json.dumps(chunk)}):
+            result[p["id"]] = p
+    return result
+
+
+def project_page_url(project: dict) -> str:
+    return f"https://modrinth.com/{project.get('project_type', 'mod')}/{project['slug']}"
+
+
+# --------------------------------------------------------------------------- #
+# 다운로드
+# --------------------------------------------------------------------------- #
+def fetch_bytes(url: str, timeout: float = 15) -> bytes:
+    """작은 파일(아이콘 등)을 통째로 받기."""
+    try:
+        with _open(urllib.request.Request(url), timeout=timeout, retries=0) as resp:
+            return resp.read()
+    except OSError as e:
+        raise ModrinthError(str(e)) from e
+
+
+def download_file(url: str, dest: Path, sha1: str | None = None,
+                  progress_cb: ByteProgress | None = None) -> None:
+    """dest로 내려받고 sha1이 주어지면 검증. 실패하면 dest를 지웁니다."""
+    h = hashlib.sha1()
+    try:
+        with _open(urllib.request.Request(url)) as resp, open(dest, "wb") as f:
+            total = int(resp.headers.get("Content-Length") or 0)
+            received = 0
+            while chunk := resp.read(64 * 1024):
+                f.write(chunk)
+                h.update(chunk)
+                received += len(chunk)
+                if progress_cb:
+                    progress_cb(received, total)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    if sha1 and h.hexdigest() != sha1.lower():
+        dest.unlink(missing_ok=True)
+        raise ModrinthError("다운로드한 파일의 해시가 일치하지 않습니다.")

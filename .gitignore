@@ -1,0 +1,8 @@
+Lib/
+Scripts/
+Include/
+pyvenv.cfg
+build/
+dist/
+*.spec
+__pycache__/

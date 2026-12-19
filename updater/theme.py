@@ -25,6 +25,9 @@ THEMES: dict[str, dict] = {
         "alt_row": "#202430", "sel_bg": "#263a30", "sel_text": "#ffffff",
         "popup_sel_bg": "#2f5a42", "popup_sel_text": "#ffffff",
         "scroll": "#3a404c", "scroll_hover": "#4a5160", "tooltip_border": "#3a404c",
+        "warn": "#ef6f6f", "warn_bg": "#3a2322", "warn_border": "#5c3330",
+        "dep_bg": "#1f3350", "user_bg": "#35284d", "dep_mark": "#5b9cf5", "user_mark": "#a57cf0",
+        "danger": "#e5484d", "danger_hover": "#f06368",
         "status": {Status.OUTDATED: "#f5a524", Status.UP_TO_DATE: ACCENT,
                    Status.INCOMPATIBLE: "#ef5f5f", Status.UNKNOWN: "#7d8590"},
     },
@@ -41,6 +44,9 @@ THEMES: dict[str, dict] = {
         "alt_row": "#f8f9fb", "sel_bg": "#dcf5e6", "sel_text": "#111827",
         "popup_sel_bg": "#dcf5e6", "popup_sel_text": "#111827",
         "scroll": "#c9ced6", "scroll_hover": "#aab1bb", "tooltip_border": "#d3d8df",
+        "warn": "#c0392b", "warn_bg": "#fdecea", "warn_border": "#f5c2bd",
+        "dep_bg": "#dbeafe", "user_bg": "#ede4fb", "dep_mark": "#3b82f6", "user_mark": "#8b5cf6",
+        "danger": "#dc3545", "danger_hover": "#c82333",
         "status": {Status.OUTDATED: "#c47600", Status.UP_TO_DATE: "#0f9d4f",
                    Status.INCOMPATIBLE: "#d23c3c", Status.UNKNOWN: "#7d8590"},
     },
@@ -119,23 +125,25 @@ QPushButton#primary:disabled {{ background: {c['primary_dis_bg']}; color: {c['pr
 QPushButton#small {{ padding: 5px 12px; }}
 
 QCheckBox {{ color: {c['check_text']}; spacing: 8px; }}
-QCheckBox::indicator, QTableWidget::indicator {{
+QCheckBox::indicator, QTableWidget::indicator, QTreeWidget::indicator, QListWidget::indicator {{
     width: 16px; height: 16px; border-radius: 4px; border: 1px solid {c['ind_border']}; background: {c['input']};
 }}
-QCheckBox::indicator:hover, QTableWidget::indicator:hover {{ border-color: {ACCENT}; }}
-QCheckBox::indicator:checked, QTableWidget::indicator:checked {{
+QCheckBox::indicator:hover, QTableWidget::indicator:hover, QTreeWidget::indicator:hover, QListWidget::indicator:hover {{ border-color: {ACCENT}; }}
+QCheckBox::indicator:checked, QTableWidget::indicator:checked, QTreeWidget::indicator:checked, QListWidget::indicator:checked {{
     background: {ACCENT}; border-color: {ACCENT}; image: url("{check}");
 }}
-QCheckBox::indicator:disabled, QTableWidget::indicator:disabled {{
+QCheckBox::indicator:disabled, QTableWidget::indicator:disabled, QTreeWidget::indicator:disabled, QListWidget::indicator:disabled {{
     background: {c['ind_dis_bg']}; border-color: {c['ind_dis_border']};
 }}
 
-QTableWidget {{
+QTableWidget, QTreeWidget, QListWidget {{
     background: {c['card']}; alternate-background-color: {c['alt_row']}; color: {c['text']};
     border: 1px solid {c['border']}; border-radius: 10px; gridline-color: transparent;
     selection-background-color: {c['sel_bg']}; selection-color: {c['sel_text']};
 }}
 QTableWidget::item {{ padding: 0 8px; border: none; }}
+QTreeWidget::item {{ padding: 5px 2px; }}
+QListWidget::item {{ padding: 6px 4px; }}
 QTableWidget:disabled {{ color: {c['muted']}; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{
@@ -158,4 +166,13 @@ QToolTip {{
     background: {c['input']}; color: {c['text']}; border: 1px solid {c['tooltip_border']}; padding: 6px;
 }}
 QMessageBox {{ background: {c['card']}; }}
+QDialog {{ background: {c['bg']}; }}
+QLabel#dialogTitle {{ font-size: 13pt; font-weight: 700; }}
+QLabel#warn {{ color: {c['warn']}; }}
+QFrame#warnBox {{ background: {c['warn_bg']}; border: 1px solid {c['warn_border']}; border-radius: 8px; }}
+QPushButton#danger {{ background: {c['danger']}; color: #ffffff; border: none; font-weight: 700; }}
+QPushButton#danger:hover {{ background: {c['danger_hover']}; }}
+QMenu {{ background: {c['card']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 4px; }}
+QMenu::item {{ padding: 6px 20px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {c['popup_sel_bg']}; color: {c['popup_sel_text']}; }}
 """

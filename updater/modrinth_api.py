@@ -136,6 +136,33 @@ def get_projects(ids: list[str]) -> dict[str, dict]:
     return result
 
 
+def get_versions(ids: list[str]) -> dict[str, dict]:
+    """버전 id -> Version. GET /versions?ids=[...]"""
+    result: dict[str, dict] = {}
+    for chunk in _chunks(ids, PROJECT_BATCH):
+        for v in _api("GET", "/versions", params={"ids": json.dumps(chunk)}):
+            result[v["id"]] = v
+    return result
+
+
+def get_project_versions(project_id: str, loaders: list[str], game_versions: list[str]) -> list[dict]:
+    """조건에 맞는 프로젝트의 버전 목록. GET /project/{id}/version"""
+    return _api("GET", f"/project/{project_id}/version",
+                params={"loaders": json.dumps(loaders), "game_versions": json.dumps(game_versions)})
+
+
+def search_projects(query: str, loader: str, game_version: str | None,
+                    limit: int = 20, offset: int = 0) -> tuple[list[dict], int]:
+    """모드 검색. 빈 검색어면 인기 모드. GET /search  -> (결과, 전체 개수)"""
+    facets = [["project_type:mod"], [f"categories:{loader}"]]
+    if game_version:
+        facets.append([f"versions:{game_version}"])
+    data = _api("GET", "/search", params={
+        "query": query, "facets": json.dumps(facets),
+        "limit": limit, "offset": offset, "index": "relevance"})
+    return data.get("hits", []), data.get("total_hits", 0)
+
+
 def project_page_url(project: dict) -> str:
     return f"https://modrinth.com/{project.get('project_type', 'mod')}/{project['slug']}"
 

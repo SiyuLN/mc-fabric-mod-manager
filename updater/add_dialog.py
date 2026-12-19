@@ -1,0 +1,368 @@
+"""모드 추가 창: Modrinth 검색 → 체크하면 의존 모드 트리 표시 → 함께 설치."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+)
+
+from .config import LOADER
+from .resolver import PlanNode, Resolver
+from .ui_common import ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, rounded_icon, show_result
+from .workers import IconWorker, ResolveWorker, SearchWorker, install_worker
+
+ROLE_PID = Qt.UserRole        # 검색 결과(최상위) 항목의 project_id
+ROLE_NODE = Qt.UserRole + 1   # 의존 모드 항목의 PlanNode / 최상위 항목의 해석 결과
+KIND_TEXT = {"required": "필수 의존 모드", "optional": "선택 의존 모드",
+             "incompatible": "함께 쓰면 안 되는 모드"}
+PAGE_SIZE = 20
+
+
+def format_count(n: int) -> str:
+    if n >= 100_000_000:
+        return f"{n / 100_000_000:.1f}억"
+    if n >= 10_000:
+        return f"{n // 10_000:,}만"
+    return f"{n:,}"
+
+
+class AddModDialog(ThreadRunner, QDialog):
+    COL_NAME, COL_INFO, COL_STATE = range(3)
+
+    def __init__(self, parent, mods_folder: Path, game_version: str, include_prerelease: bool,
+                 installed_project_ids: set[str], colors: dict):
+        super().__init__(parent)
+        self.setWindowTitle("모드 추가")
+        self.resize(860, 640)
+        self.folder = mods_folder
+        self.game_version = game_version
+        self.include_prerelease = include_prerelease
+        self.installed = installed_project_ids
+        self.colors = colors
+        self.installed_count = 0           # 창을 닫은 뒤 메인 창이 다시 검사할지 판단
+        self._init_threads()
+        self._resolved: dict[str, PlanNode] = {}   # project_id -> 설치 계획 (검색이 바뀌어도 유지)
+        self._resolving: set[str] = set()
+        self._icons: dict[str, object] = {}
+        self._offset = 0
+        self._busy = False
+        self._updating = False  # 코드에서 체크를 바꿀 때 itemChanged 무시
+        self._build_ui()
+        self._search()
+
+    # ================================================================ 화면
+    def _build_ui(self):
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(12)
+
+        title = QLabel("Modrinth에서 모드 검색", objectName="dialogTitle")
+        basis = f"Fabric · {self.game_version} 기준" + (" · Alpha / Beta 포함" if self.include_prerelease else "")
+        lay.addWidget(title)
+        lay.addWidget(QLabel(basis, objectName="muted"))
+
+        row = QHBoxLayout()
+        self.query_edit = QLineEdit(placeholderText="모드 이름으로 검색 (비우고 검색하면 인기 모드)",
+                                    clearButtonEnabled=True)
+        self.query_edit.returnPressed.connect(self._search)
+        self.search_btn = QPushButton("검색", objectName="primary")
+        self.search_btn.clicked.connect(self._search)
+        row.addWidget(self.query_edit, 1)
+        row.addWidget(self.search_btn)
+        lay.addLayout(row)
+
+        t = self.tree = QTreeWidget()
+        t.setHeaderLabels(["모드", "정보", "상태 / 설치할 버전"])
+        t.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+        t.setUniformRowHeights(False)
+        t.setAnimated(True)
+        t.setFocusPolicy(Qt.NoFocus)
+        h = t.header()
+        h.setStretchLastSection(False)
+        h.setSectionResizeMode(self.COL_NAME, QHeaderView.Interactive)
+        h.setSectionResizeMode(self.COL_INFO, QHeaderView.Stretch)
+        h.setSectionResizeMode(self.COL_STATE, QHeaderView.Interactive)
+        t.setColumnWidth(self.COL_NAME, 320)
+        t.setColumnWidth(self.COL_STATE, 220)
+        t.itemChanged.connect(self._on_item_changed)
+        lay.addWidget(t, 1)
+
+        more_row = QHBoxLayout()
+        self.hint_label = QLabel("모드를 체크하면 필요한 의존 모드를 함께 보여 줍니다. "
+                                 "필수 의존 모드는 자동으로 체크됩니다.", objectName="muted")
+        self.more_btn = QPushButton("더 보기", objectName="small")
+        self.more_btn.clicked.connect(lambda: self._search(more=True))
+        self.more_btn.hide()
+        more_row.addWidget(self.hint_label, 1)
+        more_row.addWidget(self.more_btn)
+        lay.addLayout(more_row)
+
+        bottom = QHBoxLayout()
+        self.status_label = QLabel("", objectName="muted")
+        self.progress = BatchProgressBar(200)
+        self.install_btn = QPushButton("설치", objectName="primary", enabled=False)
+        self.install_btn.clicked.connect(self._install)
+        self.close_btn = QPushButton("닫기")
+        self.close_btn.clicked.connect(self.reject)
+        bottom.addWidget(self.status_label, 1)
+        bottom.addWidget(self.progress)
+        bottom.addWidget(self.install_btn)
+        bottom.addWidget(self.close_btn)
+        lay.addLayout(bottom)
+
+    @contextmanager
+    def _quiet(self):
+        """코드에서 체크를 바꾸는 동안 itemChanged 처리를 건너뜀."""
+        self._updating = True
+        try:
+            yield
+        finally:
+            self._updating = False
+
+    def _top_items(self) -> Iterator[QTreeWidgetItem]:
+        for i in range(self.tree.topLevelItemCount()):
+            yield self.tree.topLevelItem(i)
+
+    def _set_state(self, item: QTreeWidgetItem, text: str, color_key: str | None = None):
+        item.setText(self.COL_STATE, text)
+        if color_key:
+            item.setForeground(self.COL_STATE, QColor(self.colors[color_key]))
+
+    # ================================================================ 검색
+    def _search(self, more: bool = False):
+        if self._busy:
+            return
+        self._offset = self._offset + PAGE_SIZE if more else 0
+        if not more:
+            self.tree.clear()
+        self.search_btn.setEnabled(False)
+        self.more_btn.setEnabled(False)
+        self.status_label.setText("검색 중…")
+        self._start(SearchWorker(self.query_edit.text().strip(), LOADER, self.game_version,
+                                 self._offset, PAGE_SIZE),
+                    done=self._on_search_done, failed=self._on_search_failed)
+
+    def _on_search_failed(self, msg: str):
+        self.search_btn.setEnabled(True)
+        self.more_btn.setEnabled(True)
+        self.status_label.setText(f"검색 실패: {msg}")
+
+    def _on_search_done(self, hits: list, total: int, offset: int):
+        self.search_btn.setEnabled(True)
+        self.more_btn.setEnabled(True)
+        with self._quiet():
+            for hit in hits:
+                self.tree.addTopLevelItem(self._hit_item(hit))
+        shown = offset + len(hits)
+        self.more_btn.setVisible(shown < total)
+        self.status_label.setText(f"검색 결과 {total:,}개 중 {shown}개" if total else "검색 결과가 없습니다.")
+        self._update_install_button()
+
+        urls = {h["project_id"]: h["icon_url"] for h in hits
+                if h.get("icon_url") and h["project_id"] not in self._icons}
+        if urls:
+            self._start(IconWorker(urls), icon_ready=self._on_icon)
+
+    def _hit_item(self, hit: dict) -> QTreeWidgetItem:
+        pid = hit["project_id"]
+        item = QTreeWidgetItem()
+        item.setData(self.COL_NAME, ROLE_PID, pid)
+        item.setText(self.COL_NAME, hit["title"])
+        item.setText(self.COL_INFO, f"{hit.get('author', '')} · 다운로드 {format_count(hit.get('downloads', 0))}"
+                                    f" · {hit.get('description', '')}")
+        item.setToolTip(self.COL_INFO, hit.get("description", ""))
+        if pid in self._icons:
+            item.setIcon(self.COL_NAME, self._icons[pid])
+        if pid in self.installed:
+            item.setFlags(Qt.ItemIsEnabled)
+            self._set_state(item, "설치됨", "muted")
+        else:
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            item.setCheckState(self.COL_NAME, Qt.Unchecked)
+        return item
+
+    def _on_icon(self, project_id: str, data: bytes):
+        if not (icon := rounded_icon(data)):
+            return
+        self._icons[project_id] = icon
+        for item in self._top_items():
+            if item.data(self.COL_NAME, ROLE_PID) == project_id:
+                item.setIcon(self.COL_NAME, icon)
+
+    # ================================================================ 체크 → 의존 모드
+    def _on_item_changed(self, item: QTreeWidgetItem, column: int):
+        if self._updating or column != self.COL_NAME:
+            return
+        if item.parent() is None:
+            self._on_top_checked(item)
+        else:
+            with self._quiet():
+                self._sync_children(item, self._is_active(item))
+        self._update_install_button()
+
+    def _on_top_checked(self, item: QTreeWidgetItem):
+        pid = item.data(self.COL_NAME, ROLE_PID)
+        if item.checkState(self.COL_NAME) != Qt.Checked:
+            item.takeChildren()
+            if pid in self._resolved:
+                self._set_state(item, "")
+            return
+        if pid in self._resolved:
+            self._show_plan(item, self._resolved[pid])
+            return
+        self._set_state(item, "버전 확인 중…", "muted")
+        if pid not in self._resolving:
+            self._resolving.add(pid)
+            resolver = Resolver(LOADER, self.game_version, self.include_prerelease, self.installed)
+            self._start(ResolveWorker(resolver, pid), done=self._on_resolved, failed=self._on_resolve_failed)
+
+    def _top_item(self, project_id: str) -> QTreeWidgetItem | None:
+        return next((it for it in self._top_items() if it.data(self.COL_NAME, ROLE_PID) == project_id), None)
+
+    def _on_resolve_failed(self, project_id: str, msg: str):
+        self._resolving.discard(project_id)
+        if item := self._top_item(project_id):
+            with self._quiet():
+                item.setCheckState(self.COL_NAME, Qt.Unchecked)
+            self._set_state(item, "확인 실패", "warn")
+            item.setToolTip(self.COL_STATE, msg)
+        self._update_install_button()
+
+    def _on_resolved(self, project_id: str, node: PlanNode):
+        self._resolving.discard(project_id)
+        self._resolved[project_id] = node
+        item = self._top_item(project_id)
+        if item and item.checkState(self.COL_NAME) == Qt.Checked:
+            self._show_plan(item, node)
+        self._update_install_button()
+
+    def _show_plan(self, item: QTreeWidgetItem, node: PlanNode):
+        with self._quiet():
+            self._fill_plan(item, node)
+
+    def _fill_plan(self, item: QTreeWidgetItem, node: PlanNode):
+        item.setData(self.COL_NAME, ROLE_NODE, node)
+        item.takeChildren()
+        if node.version is None:
+            item.setCheckState(self.COL_NAME, Qt.Unchecked)
+            item.setFlags(Qt.ItemIsEnabled)
+            self._set_state(item, f"{self.game_version}용 버전 없음", "warn")
+        else:
+            self._set_state(item, node.version["version_number"], "text")
+            self._add_children(item, node)
+            item.setExpanded(True)
+            self._sync_children(item, True)
+
+    def _add_children(self, parent: QTreeWidgetItem, node: PlanNode):
+        for child in node.children:
+            it = QTreeWidgetItem(parent)
+            it.setData(self.COL_NAME, ROLE_NODE, child)
+            it.setText(self.COL_NAME, child.title)
+            it.setText(self.COL_INFO, KIND_TEXT[child.kind])
+            it.setForeground(self.COL_INFO, QColor(self.colors["warn" if child.kind == "incompatible" else "muted"]))
+            if child.kind == "incompatible":
+                it.setFlags(Qt.ItemIsEnabled)
+                self._set_state(it, "⚠ 설치되어 있음 — 충돌", "warn")
+            elif child.installed:
+                it.setFlags(Qt.ItemIsEnabled)
+                self._set_state(it, "설치됨", "muted")
+            elif child.version is None:
+                it.setFlags(Qt.ItemIsEnabled)
+                self._set_state(it, f"{self.game_version}용 버전 없음", "warn")
+            else:
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                it.setCheckState(self.COL_NAME, Qt.Checked if child.kind == "required" else Qt.Unchecked)
+                self._set_state(it, child.version["version_number"], "text")
+            self._add_children(it, child)
+            it.setExpanded(True)
+
+    @staticmethod
+    def _installable(item: QTreeWidgetItem) -> bool:
+        node: PlanNode | None = item.data(0, ROLE_NODE)
+        return bool(node and node.installable)
+
+    def _is_active(self, item: QTreeWidgetItem) -> bool:
+        """이 항목이 설치 대상인지: 자신과 모든 상위 항목이 체크되어 있어야 함."""
+        while item is not None:
+            if not (item.flags() & Qt.ItemIsUserCheckable) or item.checkState(self.COL_NAME) != Qt.Checked:
+                return False
+            item = item.parent()
+        return True
+
+    def _sync_children(self, item: QTreeWidgetItem, active: bool):
+        """상위 항목이 빠지면 하위 의존 모드는 고를 수 없게 흐리게."""
+        for i in range(item.childCount()):
+            child = item.child(i)
+            if self._installable(child):
+                child.setFlags(Qt.ItemIsUserCheckable | (Qt.ItemIsEnabled if active else Qt.NoItemFlags))
+                child_active = active and child.checkState(self.COL_NAME) == Qt.Checked
+            else:
+                child.setDisabled(not active)
+                child_active = False
+            self._sync_children(child, child_active)
+
+    # ================================================================ 설치
+    def _plan(self) -> dict[str, tuple[str, dict]]:
+        """체크된 모드들 → {project_id: (이름, 설치할 Version)} (중복 제거)."""
+        plan: dict[str, tuple[str, dict]] = {}
+
+        def walk(item: QTreeWidgetItem):
+            if not (item.flags() & Qt.ItemIsEnabled) or item.checkState(self.COL_NAME) != Qt.Checked:
+                return
+            node: PlanNode | None = item.data(self.COL_NAME, ROLE_NODE)
+            if node and node.installable:
+                plan.setdefault(node.project_id, (node.title, node.version))
+            for i in range(item.childCount()):
+                walk(item.child(i))
+
+        for item in self._top_items():
+            walk(item)
+        return plan
+
+    def _update_install_button(self):
+        n = len(self._plan())
+        self.install_btn.setText(f"설치 ({n})" if n else "설치")
+        self.install_btn.setEnabled(n > 0 and not self._busy and not self._resolving)
+        self.install_btn.setToolTip("의존 모드를 확인하는 중입니다." if self._resolving else "")
+
+    def _install(self):
+        plan = list(self._plan().values())
+        if not plan:
+            return
+        names = bullet_list([f"{title}  {version['version_number']}" for title, version in plan])
+        if QMessageBox.question(self, "모드 설치", f"{len(plan)}개 모드를 설치할까요?\n\n{names}") != QMessageBox.Yes:
+            return
+        self._busy = True
+        for w in (self.tree, self.query_edit, self.search_btn, self.more_btn, self.install_btn, self.close_btn):
+            w.setEnabled(False)
+        self.progress.start_batch(len(plan))
+        self.progress.show()
+        self._start(install_worker(plan, self.folder), progress=self._on_install_progress,
+                    file_progress=self.progress.set_bytes, done=self._on_install_done)
+
+    def _on_install_progress(self, i: int, n: int, title: str):
+        self.progress.set_item(i)
+        self.status_label.setText(f"설치 중 ({i + 1}/{n}) · {title}")
+
+    def _on_install_done(self, ok: int, errors: list):
+        self._busy = False
+        self.installed_count = ok
+        show_result(self, "설치 결과", f"{ok}개 모드를 설치했습니다.", errors)
+        self.accept()
+
+    # ================================================================ 닫기
+    def reject(self):
+        if self._busy:  # 설치 중에는 닫지 않음
+            return
+        super().reject()
+
+    def done(self, result: int):
+        # 아직 도는 작업(검색, 의존 모드 확인)은 창이 사라진 뒤 끝나도 안전하도록 신호를 끊고 따로 보관
+        self._stop_threads()
+        super().done(result)

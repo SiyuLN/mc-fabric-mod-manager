@@ -1,0 +1,101 @@
+"""여러 창에서 함께 쓰는 Qt 도우미: 작업 스레드 실행, 진행 막대, 결과 메시지, 아이콘."""
+from __future__ import annotations
+
+from PySide6.QtCore import QThread, Qt
+from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import QMessageBox, QProgressBar, QWidget
+
+ICON_SIZE = 28
+LIST_LIMIT = 15  # 확인 창에 나열할 최대 개수
+
+# 창이 닫힌 뒤에도 아직 도는 작업 스레드 (도중에 지워지면 프로그램이 죽으므로 끝날 때까지 보관)
+_ORPHAN_THREADS: set[QThread] = set()
+
+
+class ThreadRunner:
+    """QThread 작업을 시작하고 끝날 때까지 참조를 유지하는 믹스인."""
+
+    def _init_threads(self) -> None:
+        self._threads: set[QThread] = set()
+
+    def _start(self, worker: QThread, **slots) -> None:
+        """시그널 이름=슬롯으로 연결하고 시작."""
+        for signal_name, slot in slots.items():
+            getattr(worker, signal_name).connect(slot)
+        self._threads.add(worker)
+        worker.finished.connect(lambda w=worker: self._threads.discard(w))
+        worker.start()
+
+    def _stop_threads(self, wait_ms: int | None = None) -> None:
+        """중단을 요청합니다. wait_ms가 없으면 기다리지 않고 신호만 끊어 따로 보관합니다."""
+        for w in list(self._threads):
+            if not w.isRunning():
+                continue
+            w.requestInterruption()
+            if wait_ms is not None:
+                w.wait(wait_ms)
+            else:
+                w.blockSignals(True)
+                _ORPHAN_THREADS.add(w)
+
+
+class BatchProgressBar(QProgressBar):
+    """여러 파일을 차례로 받을 때: 파일 하나 = 100칸, 받은 바이트만큼 채움."""
+
+    def __init__(self, width: int, parent=None):
+        super().__init__(parent, textVisible=False)
+        self.setFixedSize(width, 8)
+        self._index = 0
+        self.hide()
+
+    def busy(self) -> None:
+        """진행률을 모를 때 (왔다 갔다 하는 막대)."""
+        self.setRange(0, 0)
+
+    def start_batch(self, count: int) -> None:
+        self._index = 0
+        self.setRange(0, count * 100)
+        self.setValue(0)
+
+    def set_item(self, index: int) -> None:
+        self._index = index
+        self.setValue(index * 100)
+
+    def set_bytes(self, received: int, total: int) -> None:
+        if total:
+            self.setValue(self._index * 100 + received * 100 // total)
+
+
+def bullet_list(lines: list[str], limit: int = LIST_LIMIT) -> str:
+    """• 항목 목록. 너무 길면 '… 외 n개'로 줄임."""
+    out = [f"• {line}" for line in lines[:limit]]
+    if len(lines) > limit:
+        out.append(f"… 외 {len(lines) - limit}개")
+    return "\n".join(out)
+
+
+def show_result(parent: QWidget, title: str, message: str, errors: list[tuple[str, str]]) -> None:
+    """작업 결과 알림. 실패가 있으면 경고 창에 목록을 덧붙입니다."""
+    if errors:
+        message += "\n\n실패:\n" + "\n".join(f"• {name}: {err}" for name, err in errors)
+        QMessageBox.warning(parent, title, message)
+    else:
+        QMessageBox.information(parent, title, message)
+
+
+def rounded_icon(data: bytes, size: int = ICON_SIZE, radius: int = 7) -> QIcon | None:
+    """이미지 바이트 → 모서리가 둥근 정사각형 아이콘."""
+    src = QPixmap()
+    if not src.loadFromData(data):
+        return None
+    src = src.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(0, 0, size, size, radius, radius)
+    p.setClipPath(path)
+    p.drawPixmap(0, 0, src)
+    p.end()
+    return QIcon(out)

@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon
+from PySide6.QtWidgets import (
+    QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
+)
 
+from .dependencies import DependencyIndex
 from .modrinth_api import project_page_url
 from .mods import LocalMod, Status, primary_file
+from .ui_common import ICON_SIZE, rounded_icon
 
 STATUS_LABEL = {
     Status.OUTDATED: "↑  업데이트 가능",
@@ -15,42 +19,69 @@ STATUS_LABEL = {
     Status.UNKNOWN: "Modrinth 미등록",
 }
 STATUS_ORDER = {Status.OUTDATED: 0, Status.INCOMPATIBLE: 1, Status.UP_TO_DATE: 2, Status.UNKNOWN: 3}
-ICON_SIZE = 28
+KIND_LABEL = {"required": "필수", "optional": "선택"}
 
 
-def rounded_icon(data: bytes, size: int = ICON_SIZE, radius: int = 7) -> QIcon | None:
-    src = QPixmap()
-    if not src.loadFromData(data):
-        return None
-    src = src.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-    out = QPixmap(size, size)
-    out.fill(Qt.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.Antialiasing)
-    path = QPainterPath()
-    path.addRoundedRect(0, 0, size, size, radius, radius)
-    p.setClipPath(path)
-    p.drawPixmap(0, 0, src)
-    p.end()
-    return QIcon(out)
+def dependency_tooltip(mod: LocalMod, index: DependencyIndex) -> str:
+    lines: list[str] = []
+    if needs := index.needs(mod):
+        lines.append("이 모드가 필요로 하는 모드")
+        for d in needs:
+            note = "" if index.is_installed(d.project_id) else "  (미설치)"
+            lines.append(f"  • {index.title(d.project_id)} — {KIND_LABEL[d.kind]}{note}")
+    if users := index.users(mod):
+        lines.append("이 모드를 사용하는 모드")
+        lines += [f"  • {u.title} — {KIND_LABEL[k]}" for u, k in users]
+    if conflicts := index.conflicts(mod):
+        lines.append("함께 쓰면 안 되는 모드 (설치됨)")
+        lines += [f"  • {index.title(pid)}" for pid in conflicts]
+    if not lines:
+        return "의존 관계 없음" if mod.current else "Modrinth 정보가 없어 의존 관계를 알 수 없습니다."
+    return "\n".join(lines)
+
+
+class _HighlightDelegate(QStyledItemDelegate):
+    """스타일시트가 칸 배경색(BackgroundRole)을 무시하므로 직접 칠합니다.
+    체크박스 칸은 선택할 수 없는 항목이라, 행이 선택되면 선택 배경도 직접 입힙니다."""
+
+    def paint(self, painter, option, index):
+        table = self.parent()
+        if index.column() == ModTable.COL_CHECK and table._colors:
+            sel = table.selectionModel()
+            if sel and sel.isSelected(index.siblingAtColumn(ModTable.COL_NAME)):
+                painter.fillRect(option.rect, QColor(table._colors["sel_bg"]))
+                opt = QStyleOptionViewItem(option)
+                opt.state &= ~QStyle.State_Selected
+                super().paint(painter, opt, index)
+                return
+        brush = index.data(Qt.BackgroundRole)
+        if brush is not None and not (option.state & QStyle.State_Selected):
+            painter.fillRect(option.rect, brush)
+        super().paint(painter, option, index)
 
 
 class ModTable(QTableWidget):
-    COL_CHECK, COL_NAME, COL_CURRENT, COL_LATEST, COL_STATUS = range(5)
-    HEADERS = ["", "모드", "현재 버전", "최신 버전", "상태"]
+    COL_CHECK, COL_NAME, COL_CURRENT, COL_LATEST, COL_DEPS, COL_STATUS = range(6)
+    HEADERS = ["", "모드", "현재 버전", "최신 버전", "의존 관계", "상태"]
 
-    selection_changed = Signal()  # 체크 상태가 바뀜
+    selection_changed = Signal()       # 업데이트 체크 상태가 바뀜
+    rows_selected = Signal(int)        # 선택(하이라이트)된 행 수
+    delete_requested = Signal()        # Delete 키 / 우클릭 → 삭제
+    highlight_changed = Signal(bool)   # 관련 모드 색 표시 중인지
 
     def __init__(self, parent=None):
         super().__init__(0, len(self.HEADERS), parent)
         self._mods: list[LocalMod] = []
+        self._index: DependencyIndex | None = None
         self._icons: dict[str, QIcon] = {}             # project_id -> 아이콘 (스캔 간 유지)
         self._rows_by_project: dict[str, list[int]] = {}
         self._colors: dict | None = None
         self._outdated_only = False
         self._setup()
         self.itemChanged.connect(lambda _item: self.selection_changed.emit())
+        self.itemSelectionChanged.connect(self._on_row_selection)
         self.cellDoubleClicked.connect(self._open_project_page)
+        self.customContextMenuRequested.connect(self._show_menu)
 
     def _setup(self):
         self.setHorizontalHeaderLabels(self.HEADERS)
@@ -59,27 +90,32 @@ class ModTable(QTableWidget):
         self.setShowGrid(False)
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl / Shift로 여러 개
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         self.setWordWrap(False)
         self.setFocusPolicy(Qt.NoFocus)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setItemDelegate(_HighlightDelegate(self))
         h = self.horizontalHeader()
         h.setHighlightSections(False)
         h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         h.setSectionResizeMode(self.COL_CHECK, QHeaderView.Fixed)
         self.setColumnWidth(self.COL_CHECK, 40)
         h.setSectionResizeMode(self.COL_NAME, QHeaderView.Stretch)
-        for col, width in ((self.COL_CURRENT, 190), (self.COL_LATEST, 190), (self.COL_STATUS, 140)):
+        for col, width in ((self.COL_CURRENT, 170), (self.COL_LATEST, 170),
+                           (self.COL_DEPS, 150), (self.COL_STATUS, 130)):
             h.setSectionResizeMode(col, QHeaderView.Interactive)
             self.setColumnWidth(col, width)
 
     # ---------- 데이터 ----------
-    def set_mods(self, mods: list[LocalMod]) -> None:
+    def set_mods(self, mods: list[LocalMod], index: DependencyIndex) -> None:
         self._mods = mods
+        self._index = index
         self._rows_by_project.clear()
         ordered = sorted(mods, key=lambda m: (STATUS_ORDER[m.status], m.title.lower()))
         self.blockSignals(True)
+        self.clearSelection()
         self.setRowCount(0)
         self.setRowCount(len(ordered))
         for row, mod in enumerate(ordered):
@@ -88,6 +124,7 @@ class ModTable(QTableWidget):
         self.blockSignals(False)
         self._apply_filter()
         self.selection_changed.emit()
+        self._on_row_selection()
 
     def _fill_row(self, row: int, mod: LocalMod) -> None:
         outdated = mod.status is Status.OUTDATED
@@ -121,12 +158,36 @@ class ModTable(QTableWidget):
             latest.setFont(font)
         self.setItem(row, self.COL_LATEST, latest)
 
+        self.setItem(row, self.COL_DEPS, self._deps_item(mod))
         self.setItem(row, self.COL_STATUS, QTableWidgetItem(STATUS_LABEL[mod.status]))
+
+    def _deps_item(self, mod: LocalMod) -> QTableWidgetItem:
+        index = self._index
+        parts = []
+        if needs := index.needs(mod):
+            parts.append(f"필요 {len(needs)}")
+        if users := index.users(mod):
+            parts.append(f"사용처 {len(users)}")
+        problems = []
+        if missing := index.missing_required(mod):
+            problems.append(f"필수 {len(missing)}개 없음")
+        if index.conflicts(mod):
+            problems.append("충돌")
+        text = "⚠ " + ", ".join(problems) if problems else (" · ".join(parts) or "—")
+        item = QTableWidgetItem(text)
+        item.setToolTip(dependency_tooltip(mod, index))
+        item.setData(Qt.UserRole, bool(problems))
+        return item
 
     def mod_at(self, row: int) -> LocalMod:
         return self.item(row, self.COL_CHECK).data(Qt.UserRole)
 
-    # ---------- 체크 ----------
+    def selected_mods(self) -> list[LocalMod]:
+        """하이라이트(선택)된 행의 모드들 — 삭제 대상."""
+        rows = sorted({i.row() for i in self.selectedIndexes()})
+        return [self.mod_at(r) for r in rows]
+
+    # ---------- 업데이트 체크 ----------
     def _is_checkable(self, row: int) -> bool:
         flags = self.item(row, self.COL_CHECK).flags()
         return bool(flags & Qt.ItemIsEnabled) and bool(flags & Qt.ItemIsUserCheckable)
@@ -158,9 +219,10 @@ class ModTable(QTableWidget):
         self.blockSignals(True)
         self._recolor()
         self.blockSignals(False)
+        self._on_row_selection()
 
     def _recolor(self) -> None:
-        """항목에 직접 지정하는 색(상태, 업데이트될 최신 버전)을 현재 테마에 맞춤."""
+        """항목에 직접 지정하는 색(상태, 최신 버전, 의존 문제)을 현재 테마에 맞춤."""
         if not self._colors:
             return
         for r in range(self.rowCount()):
@@ -168,6 +230,35 @@ class ModTable(QTableWidget):
             if status is Status.OUTDATED:
                 self.item(r, self.COL_LATEST).setForeground(QColor(self._colors["strong"]))
             self.item(r, self.COL_STATUS).setForeground(QColor(self._colors["status"][status]))
+            deps = self.item(r, self.COL_DEPS)
+            deps.setForeground(QColor(self._colors["warn"] if deps.data(Qt.UserRole)
+                                      else self._colors["muted"]))
+
+    def _on_row_selection(self) -> None:
+        """모드 하나를 고르면 그 모드가 필요로 하는 모드 / 그 모드를 쓰는 모드를 색으로 표시."""
+        rows = sorted({i.row() for i in self.selectedIndexes()})
+        self.rows_selected.emit(len(rows))
+        self.blockSignals(True)
+        clear = QBrush()
+        for r in range(self.rowCount()):
+            for c in range(self.columnCount()):
+                self.item(r, c).setBackground(clear)
+        highlighted = False
+        if len(rows) == 1 and self._index and self._colors:
+            mod = self.mod_at(rows[0])
+            needs = {d.project_id for d in self._index.needs(mod)}
+            users = {u.path for u, _ in self._index.users(mod)}
+            for r in range(self.rowCount()):
+                other = self.mod_at(r)
+                color = (self._colors["dep_bg"] if other.project_id in needs
+                         else self._colors["user_bg"] if other.path in users else None)
+                if color:
+                    highlighted = True
+                    for c in range(self.columnCount()):
+                        self.item(r, c).setBackground(QColor(color))
+        self.blockSignals(False)
+        self.viewport().update()  # 체크박스 칸의 선택 배경도 다시 그리기
+        self.highlight_changed.emit(highlighted)
 
     def has_icon(self, project_id: str) -> bool:
         return project_id in self._icons
@@ -179,8 +270,61 @@ class ModTable(QTableWidget):
         for row in self._rows_by_project.get(project_id, []):
             self.item(row, self.COL_NAME).setIcon(icon)
 
-    def _open_project_page(self, row: int, col: int) -> None:
-        if col == self.COL_CHECK:  # 체크박스 빠른 연속 클릭이 더블클릭으로 인식되는 것 방지
+    # ---------- 동작 ----------
+    def _check_cell_at(self, event, button=Qt.LeftButton) -> int | None:
+        """해당 버튼으로 체크박스 칸을 눌렀으면 그 행 번호."""
+        if event.button() != button:
+            return None
+        index = self.indexAt(event.position().toPoint())
+        return index.row() if index.isValid() and index.column() == self.COL_CHECK else None
+
+    def mousePressEvent(self, event):
+        # 체크박스 칸은 선택할 수 없는 칸이라 기본 동작에 맡기면 선택이 풀립니다.
+        # 우클릭은 다른 칸과 똑같이: 이미 선택된 행이면 그대로, 아니면 그 행을 선택 → 메뉴 표시
+        if (row := self._check_cell_at(event, Qt.RightButton)) is not None:
+            if not self.selectionModel().isSelected(self.model().index(row, self.COL_NAME)):
+                self.selectRow(row)
+            event.accept()
             return
+        # 체크박스 칸은 칸 어디를 눌러도 체크가 바뀌고, 행 선택(삭제 대상)은 그대로 둡니다.
+        if (row := self._check_cell_at(event)) is not None:
+            if self._is_checkable(row):
+                item = self.item(row, self.COL_CHECK)
+                item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._check_cell_at(event) is not None:  # 기본 동작이 체크를 한 번 더 바꾸지 않도록
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if self._check_cell_at(event) is not None:  # 빠른 두 번 클릭 = 두 번 토글
+            self.mousePressEvent(event)
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete and self.selectedIndexes():
+            self.delete_requested.emit()
+            return
+        super().keyPressEvent(event)
+
+    def _show_menu(self, pos) -> None:
+        if not self.selectedIndexes():
+            return
+        mods = self.selected_mods()
+        menu = QMenu(self)
+        if len(mods) == 1 and mods[0].project:
+            menu.addAction("Modrinth 페이지 열기",
+                           lambda: QDesktopServices.openUrl(QUrl(project_page_url(mods[0].project))))
+        menu.addAction(f"삭제 ({len(mods)}개)" if len(mods) > 1 else "삭제", self.delete_requested.emit)
+        menu.exec(self.viewport().mapToGlobal(pos))
+
+    def _open_project_page(self, row: int, _col: int) -> None:
+        # 체크박스 칸의 더블클릭은 mouseDoubleClickEvent에서 체크 두 번으로 처리되어 여기 오지 않음
         if project := self.mod_at(row).project:
             QDesktopServices.openUrl(QUrl(project_page_url(project)))

@@ -4,42 +4,48 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QMainWindow, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from . import theme
+from .add_dialog import AddModDialog
 from .config import APP_SUBTITLE, APP_TITLE, LOADER, new_backup_dir
+from .delete_dialog import DeleteDialog
+from .dependencies import DependencyIndex
 from .mod_table import ModTable
-from .mods import LocalMod, Status
+from .modrinth_api import ModrinthError
+from .mods import LocalMod, Status, remove_mod
 from .settings import AppSettings
-from .workers import IconWorker, ScanWorker, TagsWorker, UpdateWorker
+from .ui_common import BatchProgressBar, ThreadRunner, bullet_list, show_result
+from .workers import IconWorker, ScanWorker, TagsWorker, update_worker
 
-CONFIRM_LIST_LIMIT = 15  # 업데이트 확인 창에 나열할 최대 모드 수
+WINDOW_SIZE = (1100, 680)
 
 
-class MainWindow(QMainWindow):
+class MainWindow(ThreadRunner, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        self.resize(1000, 680)
         self.settings = AppSettings()
         self.mods: list[LocalMod] = []
+        self.dep_index = DependencyIndex([], {})
+        self._checked_gv = ""  # 마지막으로 업데이트 확인한 게임 버전 (모드 추가 검색 기준)
         self.releases: list[str] = []
         self.theme_name = theme.normalize(self.settings.theme)
-        self._threads: set[QThread] = set()
+        self._init_threads()
         self._busy = False
         self._scan_prerelease = False
-        self._update_index = 0
         self._backup_dir: Path | None = None
 
         self._build_ui()
         self.folder_edit.setText(str(self.settings.folder))
         self.backup_check.setChecked(self.settings.backup)
         self._apply_theme(self.theme_name)
+        self._fit_initial_size()
         self._start(TagsWorker(), done=self._on_tags, failed=self._on_tags_failed)
 
     # ================================================================ 화면 구성
@@ -54,7 +60,14 @@ class MainWindow(QMainWindow):
         lay.addLayout(self._build_toolbar())
         self.table = ModTable()
         self.table.selection_changed.connect(self._update_action_button)
-        lay.addWidget(self.table, 1)
+        self.table.rows_selected.connect(self._update_delete_button)
+        self.table.delete_requested.connect(self._delete_selected)
+        # 표와 그 아래 정보 줄(개수 · 색 설명)은 한 덩어리로 가깝게
+        table_box = QVBoxLayout()
+        table_box.setSpacing(6)
+        table_box.addWidget(self.table, 1)
+        table_box.addLayout(self._build_info_row())
+        lay.addLayout(table_box, 1)
         lay.addLayout(self._build_footer())
 
     def _build_header(self) -> QHBoxLayout:
@@ -115,6 +128,14 @@ class MainWindow(QMainWindow):
         return card
 
     def _build_toolbar(self) -> QHBoxLayout:
+        self.add_btn = QPushButton("＋ 모드 추가", objectName="small", enabled=False,
+                                   toolTip="Modrinth에서 모드를 검색해 설치합니다.\n‘업데이트 확인’ 후 사용할 수 있습니다.")
+        self.add_btn.clicked.connect(self._open_add_dialog)
+        self.delete_btn = QPushButton("모드 삭제", objectName="small", enabled=False,
+                                      toolTip="목록에서 선택한 모드를 삭제합니다.\n"
+                                              "Ctrl / Shift로 여러 개를 고를 수 있고, Delete 키나 우클릭으로도 삭제됩니다.")
+        self.delete_btn.clicked.connect(self._delete_selected)
+        self.legend_label = QLabel(objectName="muted", toolTip="목록에서 모드 하나를 선택하면 관련 모드에 색이 표시됩니다.")
         self.only_outdated = QCheckBox("업데이트 가능한 모드만")
         self.only_outdated.toggled.connect(lambda on: self.table.set_outdated_only(on))
         self.summary_label = QLabel("", objectName="muted")
@@ -125,23 +146,35 @@ class MainWindow(QMainWindow):
 
         tools = QHBoxLayout()
         tools.setSpacing(10)
-        tools.addWidget(self.only_outdated)
+        tools.addWidget(self.add_btn)
+        tools.addWidget(self.delete_btn)
+        tools.addSpacing(8)
         tools.addStretch(1)
-        tools.addWidget(self.summary_label)
-        tools.addSpacing(6)
+        tools.addWidget(self.only_outdated)
+        tools.addSpacing(8)
         tools.addWidget(self.select_all_btn)
         tools.addWidget(self.select_none_btn)
         return tools
 
+    def _build_info_row(self) -> QHBoxLayout:
+        """표 바로 아래: 왼쪽 개수 표시, 오른쪽 의존 관계 색 설명."""
+        info = QHBoxLayout()
+        info.setContentsMargins(4, 0, 4, 0)
+        info.addWidget(self.summary_label)
+        info.addStretch(1)
+        info.addWidget(self.legend_label)
+        return info
+
     def _build_footer(self) -> QHBoxLayout:
         self.status_label = QLabel("폴더를 선택하고 ‘업데이트 확인’을 누르세요.", objectName="muted")
-        self.progress = QProgressBar(textVisible=False)
-        self.progress.setFixedSize(220, 8)
-        self.progress.hide()
+        self.progress = BatchProgressBar(220)
         self.backup_check = QCheckBox(
             "기존 파일 백업", toolTip="mods 폴더 안의 'backup 날짜-시간' 폴더로 이전 파일을 옮깁니다.")
         self.update_btn = QPushButton("선택 항목 업데이트", objectName="primary", enabled=False)
         self.update_btn.clicked.connect(self._update_selected)
+
+        # 다운로드 중인 모드 이름처럼 길이를 알 수 없는 글은 창을 넓히지 않고 잘리게 함
+        self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
         bottom = QHBoxLayout()
         bottom.setSpacing(12)
@@ -160,22 +193,16 @@ class MainWindow(QMainWindow):
         self.settings.folder = self.folder
         self.settings.backup = self.backup_check.isChecked()
 
-    def _start(self, worker: QThread, **slots):
-        """시그널 이름=슬롯으로 연결하고 시작. 끝날 때까지 참조를 유지합니다."""
-        for signal_name, slot in slots.items():
-            getattr(worker, signal_name).connect(slot)
-        self._threads.add(worker)
-        worker.finished.connect(lambda w=worker: self._threads.discard(w))
-        worker.start()
-
     def _set_busy(self, busy: bool, text: str = ""):
         self._busy = busy
         for w in (self.scan_btn, self.browse_btn, self.folder_edit, self.gv_combo, self.prerelease_check,
                   self.select_all_btn, self.select_none_btn, self.backup_check, self.table):
             w.setEnabled(not busy)
+        self.add_btn.setEnabled(not busy and bool(self._checked_gv))
+        self._update_delete_button()
         self.progress.setVisible(busy)
         if busy:
-            self.progress.setRange(0, 0)
+            self.progress.busy()
         self._update_action_button()
         if text:
             self.status_label.setText(text)
@@ -183,10 +210,38 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, name: str):
         self.theme_name = theme.normalize(name)
         colors = theme.apply(QApplication.instance(), self.theme_name)
+        self.legend_label.setText(
+            f"<span style='color:{colors['dep_mark']}'>■</span> 필요한 모드&nbsp;&nbsp;"
+            f"<span style='color:{colors['user_mark']}'>■</span> 이 모드를 쓰는 모드")
         self.table.set_theme_colors(colors)
         # 버튼에는 '바꿀 대상' 테마를 표시
         self.theme_btn.setText("라이트 모드" if self.theme_name == "dark" else "다크 모드")
         self.settings.theme = self.theme_name
+
+    def _fit_initial_size(self):
+        """글자가 가장 길어지는 경우(개수 표시, 버튼 숫자, 진행 막대 등)를 미리 넣어 보고
+        그때 필요한 너비로 시작해서, 사용 중에 창이 저절로 넓어지지 않게 합니다."""
+        worst = [
+            (self.summary_label, "  ·  ".join(
+                f"{k} 999" for k in ("전체", "업데이트", "최신", "호환 없음", "미등록"))),
+            (self.delete_btn, "모드 삭제 (999)"),
+            (self.update_btn, "선택 항목 업데이트 (999)"),
+            (self.checked_version_label, "확인 버전: 88.88.88 (Alpha / Beta 포함)"),
+            (self.theme_btn, max("라이트 모드", "다크 모드", key=len)),
+        ]
+        saved = [(w, w.text()) for w, _ in worst]
+        for w, text in worst:
+            w.setText(text)
+        self.progress.show()
+        self.centralWidget().layout().activate()
+        width = self.minimumSizeHint().width()
+        self.progress.hide()
+        for w, text in saved:
+            w.setText(text)
+        width = max(WINDOW_SIZE[0], width + 10)
+        if screen := self.screen():  # 작은 화면(배율 큰 노트북 등)에서는 화면 안에 들어오게
+            width = min(width, screen.availableGeometry().width() - 40)
+        self.resize(width, WINDOW_SIZE[1])
 
     def _update_action_button(self):
         n = len(self.table.checked_mods())
@@ -246,16 +301,18 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, n)
             self.progress.setValue(i)
         else:
-            self.progress.setRange(0, 0)
+            self.progress.busy()
         self.status_label.setText(text)
 
     def _on_scan_failed(self, msg: str):
         self._set_busy(False, "검사 실패")
         QMessageBox.critical(self, "오류", msg)
 
-    def _on_scan_done(self, mods: list[LocalMod], game_version: str):
+    def _on_scan_done(self, mods: list[LocalMod], game_version: str, projects: dict):
         self.mods = mods
-        self.table.set_mods(mods)
+        self.dep_index = DependencyIndex(mods, projects)
+        self._checked_gv = game_version
+        self.table.set_mods(mods, self.dep_index)
         self._update_summary()
         self._set_busy(False)
 
@@ -281,46 +338,67 @@ class MainWindow(QMainWindow):
             return
         self._save_settings()
         self._backup_dir = new_backup_dir(self.folder) if self.backup_check.isChecked() else None
-        self._update_index = 0
         self._set_busy(True, "업데이트 시작…")
-        self.progress.setRange(0, len(mods) * 100)
-        self._start(UpdateWorker(mods, self._backup_dir), progress=self._on_update_progress,
-                    file_progress=self._on_file_progress, done=self._on_update_done)
+        self.progress.start_batch(len(mods))
+        self._start(update_worker(mods, self._backup_dir), progress=self._on_update_progress,
+                    file_progress=self.progress.set_bytes, done=self._on_update_done)
 
     def _confirm_update(self, mods: list[LocalMod]) -> bool:
-        lines = [f"• {m.title}  {m.current_version} → {m.latest_version}"
-                 for m in mods[:CONFIRM_LIST_LIMIT]]
-        if len(mods) > CONFIRM_LIST_LIMIT:
-            lines.append(f"… 외 {len(mods) - CONFIRM_LIST_LIMIT}개")
-        text = (f"{len(mods)}개 모드를 업데이트할까요?\n\n" + "\n".join(lines)
-                + "\n\n게임이 실행 중이면 먼저 종료하세요.")
+        lines = bullet_list([f"{m.title}  {m.current_version} → {m.latest_version}" for m in mods])
+        text = f"{len(mods)}개 모드를 업데이트할까요?\n\n{lines}\n\n게임이 실행 중이면 먼저 종료하세요."
         return QMessageBox.question(self, "업데이트", text) == QMessageBox.Yes
 
     def _on_update_progress(self, i: int, n: int, title: str):
-        self._update_index = i
-        self.progress.setValue(i * 100)
+        self.progress.set_item(i)
         self.status_label.setText(f"다운로드 중 ({i + 1}/{n}) · {title}")
-
-    def _on_file_progress(self, received: int, total: int):
-        if total:
-            self.progress.setValue(self._update_index * 100 + received * 100 // total)
 
     def _on_update_done(self, ok: int, errors: list):
         self._set_busy(False, f"업데이트 완료: 성공 {ok}, 실패 {len(errors)}")
-        msg = f"{ok}개 모드를 업데이트했습니다."
-        if self._backup_dir and ok:
-            msg += f"\n이전 파일은 여기에 백업했습니다:\n{self._backup_dir}"
-        if errors:
-            msg += "\n\n실패:\n" + "\n".join(f"• {title}: {err}" for title, err in errors)
-            QMessageBox.warning(self, "업데이트 결과", msg)
-        else:
-            QMessageBox.information(self, "업데이트 결과", msg)
+        show_result(self, "업데이트 결과",
+                    f"{ok}개 모드를 업데이트했습니다." + self._backup_note(self._backup_dir, ok), errors)
         self._scan()  # 결과 반영
+
+    # ================================================================ 추가 / 삭제
+    def _update_delete_button(self, *_):
+        n = len(self.table.selected_mods())
+        self.delete_btn.setText(f"모드 삭제 ({n})" if n > 1 else "모드 삭제")
+        self.delete_btn.setEnabled(n > 0 and not self._busy)
+
+    def _open_add_dialog(self):
+        if self._busy or not self._checked_gv:
+            return
+        dialog = AddModDialog(self, self.folder, self._checked_gv, self._scan_prerelease,
+                              set(self.dep_index.installed), theme.THEMES[self.theme_name])
+        dialog.exec()
+        if dialog.installed_count:
+            self._scan()  # 목록에 반영
+
+    def _delete_selected(self):
+        mods = self.table.selected_mods()
+        if self._busy or not mods:
+            return
+        backup = self.backup_check.isChecked()
+        dialog = DeleteDialog(self, mods, self.dep_index, backup)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        targets = dialog.removal()
+        backup_dir = new_backup_dir(self.folder) if backup else None
+        errors = []
+        for m in targets:
+            try:
+                remove_mod(m, backup_dir)
+            except ModrinthError as e:
+                errors.append((m.title, str(e)))
+        ok = len(targets) - len(errors)
+        show_result(self, "삭제 결과", f"{ok}개 모드를 삭제했습니다." + self._backup_note(backup_dir, ok), errors)
+        self._scan()
+
+    @staticmethod
+    def _backup_note(backup_dir: Path | None, ok: int) -> str:
+        return f"\n이전 파일은 여기에 백업했습니다:\n{backup_dir}" if backup_dir and ok else ""  # 목록에 반영
 
     # ================================================================ 종료
     def closeEvent(self, event):
         self._save_settings()
-        for w in list(self._threads):
-            w.requestInterruption()
-            w.wait(5000)
+        self._stop_threads(wait_ms=5000)
         super().closeEvent(event)

@@ -1,11 +1,11 @@
-"""로컬 모드 모델과 스캔 / 업데이트 확인 / 업데이트 적용 (Qt 비의존)."""
+"""로컬 모드 모델과 스캔 / 업데이트 확인 / 설치 / 업데이트 / 삭제 (Qt 비의존)."""
 from __future__ import annotations
 
 import hashlib
 import json
 import shutil
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
 from typing import Callable
@@ -23,11 +23,28 @@ class Status(Enum):
     UNKNOWN = auto()       # Modrinth 미등록
 
 
+@dataclass(frozen=True)
+class Dependency:
+    project_id: str
+    kind: str  # "required" | "optional" | "incompatible"
+
+
 def primary_file(version: dict | None) -> dict | None:
     if not version or not version.get("files"):
         return None
     files = version["files"]
     return next((f for f in files if f.get("primary")), files[0])
+
+
+def version_types(include_prerelease: bool) -> list[str]:
+    return ["release", "beta", "alpha"] if include_prerelease else ["release"]
+
+
+def pick_version(versions: list[dict], include_prerelease: bool) -> dict | None:
+    """허용된 종류(Release / Alpha·Beta) 중 가장 최근 버전."""
+    allowed = set(version_types(include_prerelease))
+    candidates = [v for v in versions if v.get("version_type") in allowed]
+    return max(candidates, key=lambda v: v.get("date_published", ""), default=None)
 
 
 @dataclass
@@ -37,6 +54,7 @@ class LocalMod:
     current: dict | None = None   # 설치된 파일의 Version
     latest: dict | None = None    # 선택한 게임 버전 기준 최신 Version
     project: dict | None = None
+    dependencies: list[Dependency] = field(default_factory=list)  # 설치된 버전의 의존 모드
 
     @property
     def project_id(self) -> str | None:
@@ -100,8 +118,8 @@ def check_updates(mods: list[LocalMod], loader: str, game_version: str,
     known = list({m.sha1 for m in mods if m.current})
     if not known:
         return
-    types = ["release", "beta", "alpha"] if include_prerelease else ["release"]
-    latest = api.get_latest_versions_by_hashes(known, [loader], [game_version], types)
+    latest = api.get_latest_versions_by_hashes(
+        known, [loader], [game_version], version_types(include_prerelease))
     for m in mods:
         m.latest = latest.get(m.sha1) if m.current else None
         if m.latest and _is_downgrade(m.current, m.latest, loader, game_version):
@@ -116,13 +134,14 @@ def _is_downgrade(current: dict, candidate: dict, loader: str, game_version: str
             and candidate.get("date_published", "") < current.get("date_published", ""))
 
 
-def fetch_projects(mods: list[LocalMod]) -> None:
-    ids = list({m.project_id for m in mods if m.project_id})
-    if not ids:
-        return
-    projects = api.get_projects(ids)
+def fetch_projects(mods: list[LocalMod]) -> dict[str, dict]:
+    """설치된 모드와 그 의존 모드들의 프로젝트 정보. project_id -> project"""
+    ids = {m.project_id for m in mods if m.project_id}
+    ids |= {d.project_id for m in mods for d in m.dependencies}
+    projects = api.get_projects(sorted(ids)) if ids else {}
     for m in mods:
         m.project = projects.get(m.project_id) if m.project_id else None
+    return projects
 
 
 # --------------------------------------------------------------------------- #
@@ -165,35 +184,57 @@ def _game_version_from_mods(mods: list[LocalMod], releases: list[str]) -> str | 
 
 
 # --------------------------------------------------------------------------- #
-# 업데이트 적용
+# 설치 / 업데이트 / 삭제
 # --------------------------------------------------------------------------- #
-def apply_update(mod: LocalMod, backup_dir: Path | None,
-                 progress_cb: ByteProgress | None = None) -> Path:
-    file = primary_file(mod.latest)
+def _primary_target(version: dict | None, folder: Path) -> tuple[dict, Path]:
+    file = primary_file(version)
     if not file:
         raise ModrinthError("다운로드할 파일이 없습니다.")
-    folder = mod.path.parent
-    target = folder / file["filename"]
+    return file, folder / file["filename"]
+
+
+def _download_part(file: dict, target: Path, progress_cb: ByteProgress | None) -> Path:
+    """.part 로 받아서 해시 검증 (마인크래프트는 .jar만 로드하므로 안전)."""
+    tmp = target.with_name(target.name + ".part")
+    api.download_file(file["url"], tmp, file["hashes"].get("sha1"), progress_cb)
+    return tmp
+
+
+def install_version(version: dict, folder: Path,
+                    progress_cb: ByteProgress | None = None) -> Path:
+    """새 모드 설치."""
+    file, target = _primary_target(version, folder)
+    if target.exists():
+        raise ModrinthError(f"같은 이름의 파일이 이미 있습니다: {target.name}")
+    _download_part(file, target, progress_cb).replace(target)
+    return target
+
+
+def apply_update(mod: LocalMod, backup_dir: Path | None,
+                 progress_cb: ByteProgress | None = None) -> Path:
+    """설치된 모드를 mod.latest로 교체."""
+    file, target = _primary_target(mod.latest, mod.path.parent)
     if target.exists() and target.resolve() != mod.path.resolve():
         raise ModrinthError(f"같은 이름의 파일이 이미 있습니다: {target.name}")
+    tmp = _download_part(file, target, progress_cb)
+    try:
+        remove_mod(mod, backup_dir)
+    except ModrinthError:
+        tmp.unlink(missing_ok=True)
+        raise
+    tmp.replace(target)
+    return target
 
-    # 1) .part 로 받아서 해시 검증 (마인크래프트는 .jar만 로드하므로 안전)
-    tmp = folder / (file["filename"] + ".part")
-    api.download_file(file["url"], tmp, file["hashes"].get("sha1"), progress_cb)
 
-    # 2) 기존 파일 백업 또는 삭제
+def remove_mod(mod: LocalMod, backup_dir: Path | None) -> None:
+    """백업 폴더로 옮기거나(backup_dir 지정 시) 삭제."""
     try:
         if backup_dir:
             _move_to_backup(mod.path, backup_dir)
         else:
             mod.path.unlink()
     except OSError as e:
-        tmp.unlink(missing_ok=True)
-        raise ModrinthError(f"기존 파일을 옮길 수 없습니다 (게임 실행 중?): {e}") from e
-
-    # 3) 새 파일로 교체
-    tmp.replace(target)
-    return target
+        raise ModrinthError(f"파일을 옮기거나 지울 수 없습니다 (게임 실행 중?): {e}") from e
 
 
 def _move_to_backup(path: Path, backup_dir: Path) -> Path:

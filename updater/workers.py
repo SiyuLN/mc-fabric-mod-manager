@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import partial
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 
 from . import modrinth_api as api
 from . import mods as mod_ops
+from .dependencies import resolve_dependencies
+from .modrinth_api import ByteProgress
 from .mods import LocalMod
+from .resolver import Resolver
 
 
 class TagsWorker(QThread):
@@ -24,9 +29,9 @@ class TagsWorker(QThread):
 
 
 class ScanWorker(QThread):
-    """폴더 스캔 → Modrinth 식별 → 업데이트 확인 → 프로젝트 정보."""
+    """폴더 스캔 → Modrinth 식별 → 업데이트 확인 → 의존 관계 → 프로젝트 정보."""
     progress = Signal(int, int, str)  # index, total(0이면 진행률 모름), 메시지
-    done = Signal(list, str)          # mods, 확인한 게임 버전("" = 감지 실패)
+    done = Signal(list, str, object)  # mods, 확인한 게임 버전("" = 감지 실패), projects
     failed = Signal(str)
 
     def __init__(self, folder: Path, loader: str, game_version: str | None,
@@ -43,6 +48,7 @@ class ScanWorker(QThread):
             mods = mod_ops.scan_folder(
                 self.folder, lambda i, n, name: self.progress.emit(i, n, f"파일 확인 중… {name}"))
             gv = self.game_version
+            projects: dict = {}
             if mods:
                 self.progress.emit(0, 0, "Modrinth에서 모드 식별 중…")
                 mod_ops.identify(mods)
@@ -50,9 +56,11 @@ class ScanWorker(QThread):
                 if gv:
                     self.progress.emit(0, 0, "최신 버전 확인 중…")
                     mod_ops.check_updates(mods, self.loader, gv, self.include_prerelease)
+                self.progress.emit(0, 0, "의존 관계 확인 중…")
+                resolve_dependencies(mods)
                 self.progress.emit(0, 0, "모드 정보 불러오는 중…")
-                mod_ops.fetch_projects(mods)
-            self.done.emit(mods, gv or "")
+                projects = mod_ops.fetch_projects(mods)
+            self.done.emit(mods, gv or "", projects)
         except Exception as e:
             self.failed.emit(str(e))
 
@@ -83,26 +91,71 @@ class IconWorker(QThread):
                     self.icon_ready.emit(futures[fut], data)
 
 
-class UpdateWorker(QThread):
-    """선택한 모드를 차례로 다운로드 → 백업 → 교체."""
+class BatchWorker(QThread):
+    """여러 항목을 차례로 처리 (다운로드 진행률 포함). 하나가 실패해도 나머지는 계속합니다."""
     progress = Signal(int, int, str)  # index, total, 모드 이름
     file_progress = Signal(int, int)  # 받은 바이트, 전체 바이트
     done = Signal(int, list)          # 성공 수, [(모드 이름, 오류)]
 
-    def __init__(self, mods: list[LocalMod], backup_dir: Path | None):
+    def __init__(self, items: list[tuple[str, Callable[[ByteProgress], object]]]):
         super().__init__()
-        self.mods = mods
-        self.backup_dir = backup_dir
+        self.items = items  # [(이름, 작업(진행률 콜백))]
 
     def run(self):
         ok, errors = 0, []
-        for i, mod in enumerate(self.mods):
+        for i, (title, job) in enumerate(self.items):
             if self.isInterruptionRequested():
                 break
-            self.progress.emit(i, len(self.mods), mod.title)
+            self.progress.emit(i, len(self.items), title)
             try:
-                mod_ops.apply_update(mod, self.backup_dir, self.file_progress.emit)
+                job(self.file_progress.emit)
                 ok += 1
             except Exception as e:
-                errors.append((mod.title, str(e)))
+                errors.append((title, str(e)))
         self.done.emit(ok, errors)
+
+
+def update_worker(mods: list[LocalMod], backup_dir: Path | None) -> BatchWorker:
+    """선택한 모드를 차례로 다운로드 → 백업 → 교체."""
+    return BatchWorker([(m.title, partial(mod_ops.apply_update, m, backup_dir)) for m in mods])
+
+
+def install_worker(items: list[tuple[str, dict]], folder: Path) -> BatchWorker:
+    """새 모드들을 차례로 설치. items = [(이름, Version)]"""
+    return BatchWorker([(title, partial(mod_ops.install_version, version, folder))
+                        for title, version in items])
+
+
+class SearchWorker(QThread):
+    """Modrinth 모드 검색."""
+    done = Signal(list, int, int)  # 결과, 전체 개수, offset
+    failed = Signal(str)
+
+    def __init__(self, query: str, loader: str, game_version: str, offset: int = 0, limit: int = 20):
+        super().__init__()
+        self.query, self.loader, self.game_version = query, loader, game_version
+        self.offset, self.limit = offset, limit
+
+    def run(self):
+        try:
+            hits, total = api.search_projects(self.query, self.loader, self.game_version,
+                                              self.limit, self.offset)
+            self.done.emit(hits, total, self.offset)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class ResolveWorker(QThread):
+    """검색에서 고른 모드의 설치 계획(설치할 버전 + 의존 모드 트리)."""
+    done = Signal(str, object)  # project_id, PlanNode
+    failed = Signal(str, str)   # project_id, 오류
+
+    def __init__(self, resolver: Resolver, project_id: str):
+        super().__init__()
+        self.resolver, self.project_id = resolver, project_id
+
+    def run(self):
+        try:
+            self.done.emit(self.project_id, self.resolver.resolve(self.project_id))
+        except Exception as e:
+            self.failed.emit(self.project_id, str(e))

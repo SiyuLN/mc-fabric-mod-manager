@@ -54,7 +54,12 @@ class DeleteDialog(QDialog):
                 item.setCheckState(Qt.Unchecked)
                 item.setToolTip(m.path.name)
                 self.candidate_list.addItem(item)
-            self.candidate_list.setMaximumHeight(min(36 * len(self.candidates) + 8, 200))
+            # 실제 줄 높이로 계산해 항목 수에 딱 맞게 (많으면 6줄 높이 + 스크롤)
+            # 위아래 여백은 같은 크기로 (viewport 여백), 높이는 줄 수 + 여백 + 테두리에 딱 맞게
+            margin, rows = 3, min(len(self.candidates), 6)
+            self.candidate_list.setViewportMargins(0, margin, 0, margin)
+            self.candidate_list.setFixedHeight(self.candidate_list.sizeHintForRow(0) * rows
+                                               + 2 * (self.candidate_list.frameWidth() + margin))
             lay.addWidget(self.candidate_list)
 
         lay.addSpacing(4)

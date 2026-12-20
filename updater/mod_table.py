@@ -1,6 +1,8 @@
 """모드 목록 표 위젯."""
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
@@ -22,22 +24,37 @@ STATUS_ORDER = {Status.OUTDATED: 0, Status.INCOMPATIBLE: 1, Status.UP_TO_DATE: 2
 KIND_LABEL = {"required": "필수", "optional": "선택"}
 
 
-def dependency_tooltip(mod: LocalMod, index: DependencyIndex) -> str:
+# 의존 관계 칸의 상태 → 글자색 (테마 색 이름)
+DEPS_OK, DEPS_NOTICE, DEPS_WARN = "muted", "notice", "warn"
+
+
+def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | None = None) -> str:
+    """마우스를 올리면 나오는 설명 (HTML). 미설치 의존 모드는 색으로 구분(필수 빨강, 선택 주황)."""
+    colors = colors or {}
     lines: list[str] = []
+
+    def entry(text: str, color_key: str | None = None) -> str:
+        line = f"&nbsp;&nbsp;• {escape(text)}"
+        color = colors.get(color_key) if color_key else None
+        return f"<span style='color:{color}'>{line}</span>" if color else line
+
     if needs := index.needs(mod):
         lines.append("이 모드가 필요로 하는 모드")
         for d in needs:
-            note = "" if index.is_installed(d.project_id) else "  (미설치)"
-            lines.append(f"  • {index.title(d.project_id)} — {KIND_LABEL[d.kind]}{note}")
+            text = f"{index.title(d.project_id)} — {KIND_LABEL[d.kind]}"
+            if index.is_installed(d.project_id):
+                lines.append(entry(text))
+            else:
+                lines.append(entry(f"{text} (미설치)", DEPS_WARN if d.kind == "required" else DEPS_NOTICE))
     if users := index.users(mod):
         lines.append("이 모드를 사용하는 모드")
-        lines += [f"  • {u.title} — {KIND_LABEL[k]}" for u, k in users]
+        lines += [entry(f"{u.title} — {KIND_LABEL[k]}") for u, k in users]
     if conflicts := index.conflicts(mod):
         lines.append("함께 쓰면 안 되는 모드 (설치됨)")
-        lines += [f"  • {index.title(pid)}" for pid in conflicts]
+        lines += [entry(index.title(pid), DEPS_WARN) for pid in conflicts]
     if not lines:
         return "의존 관계 없음" if mod.current else "Modrinth 정보가 없어 의존 관계를 알 수 없습니다."
-    return "\n".join(lines)
+    return "<p style='white-space:pre'>" + "<br>".join(lines) + "</p>"
 
 
 class _HighlightDelegate(QStyledItemDelegate):
@@ -80,7 +97,6 @@ class ModTable(QTableWidget):
         self._setup()
         self.itemChanged.connect(lambda _item: self.selection_changed.emit())
         self.itemSelectionChanged.connect(self._on_row_selection)
-        self.cellDoubleClicked.connect(self._open_project_page)
         self.customContextMenuRequested.connect(self._show_menu)
 
     def _setup(self):
@@ -138,7 +154,7 @@ class ModTable(QTableWidget):
 
         name = QTableWidgetItem(mod.title)
         if mod.project:
-            name.setToolTip("더블클릭하면 Modrinth 페이지를 엽니다.")
+            name.setToolTip("우클릭하면 Modrinth 페이지를 열 수 있습니다.")
         if pid := mod.project_id:
             self._rows_by_project.setdefault(pid, []).append(row)
             if pid in self._icons:
@@ -168,15 +184,16 @@ class ModTable(QTableWidget):
             parts.append(f"필요 {len(needs)}")
         if users := index.users(mod):
             parts.append(f"사용처 {len(users)}")
-        problems = []
-        if missing := index.missing_required(mod):
-            problems.append(f"필수 {len(missing)}개 없음")
-        if index.conflicts(mod):
-            problems.append("충돌")
-        text = "⚠ " + ", ".join(problems) if problems else (" · ".join(parts) or "—")
-        item = QTableWidgetItem(text)
-        item.setToolTip(dependency_tooltip(mod, index))
-        item.setData(Qt.UserRole, bool(problems))
+        # 글자는 개수만, 문제는 색으로 구분 (자세한 내용은 마우스를 올리면 나오는 설명에)
+        if index.missing_required(mod) or index.conflicts(mod):
+            level = DEPS_WARN    # 필수 의존 모드 없음 / 충돌: 빨강
+        elif index.missing_optional(mod):
+            level = DEPS_NOTICE  # 선택 의존 모드만 미설치: 주황
+        else:
+            level = DEPS_OK
+        item = QTableWidgetItem(" · ".join(parts) or "—")
+        item.setData(Qt.UserRole, level)  # 글자색은 _recolor에서 테마에 맞춰
+        item.setToolTip(dependency_tooltip(mod, index, self._colors))
         return item
 
     def mod_at(self, row: int) -> LocalMod:
@@ -184,7 +201,7 @@ class ModTable(QTableWidget):
 
     def selected_mods(self) -> list[LocalMod]:
         """하이라이트(선택)된 행의 모드들 — 삭제 대상."""
-        rows = sorted({i.row() for i in self.selectedIndexes()})
+        rows = self._selected_rows()
         return [self.mod_at(r) for r in rows]
 
     # ---------- 업데이트 체크 ----------
@@ -222,21 +239,22 @@ class ModTable(QTableWidget):
         self._on_row_selection()
 
     def _recolor(self) -> None:
-        """항목에 직접 지정하는 색(상태, 최신 버전, 의존 문제)을 현재 테마에 맞춤."""
+        """항목에 직접 지정하는 색(상태, 최신 버전, 의존 관계)을 현재 테마에 맞춤."""
         if not self._colors:
             return
         for r in range(self.rowCount()):
-            status = self.mod_at(r).status
+            mod = self.mod_at(r)
+            status = mod.status
             if status is Status.OUTDATED:
                 self.item(r, self.COL_LATEST).setForeground(QColor(self._colors["strong"]))
             self.item(r, self.COL_STATUS).setForeground(QColor(self._colors["status"][status]))
             deps = self.item(r, self.COL_DEPS)
-            deps.setForeground(QColor(self._colors["warn"] if deps.data(Qt.UserRole)
-                                      else self._colors["muted"]))
+            deps.setForeground(QColor(self._colors[deps.data(Qt.UserRole)]))
+            deps.setToolTip(dependency_tooltip(mod, self._index, self._colors))
 
     def _on_row_selection(self) -> None:
         """모드 하나를 고르면 그 모드가 필요로 하는 모드 / 그 모드를 쓰는 모드를 색으로 표시."""
-        rows = sorted({i.row() for i in self.selectedIndexes()})
+        rows = self._selected_rows()
         self.rows_selected.emit(len(rows))
         self.blockSignals(True)
         clear = QBrush()
@@ -293,7 +311,17 @@ class ModTable(QTableWidget):
                 item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
             event.accept()
             return
+        # 하나만 선택된 행을 그냥 다시 클릭하면 선택 해제 (Ctrl / Shift 클릭은 기본 동작)
+        if (event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
+                and (index := self.indexAt(event.position().toPoint())).isValid()
+                and self._selected_rows() == [index.row()]):
+            self.clearSelection()
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def _selected_rows(self) -> list[int]:
+        return sorted({i.row() for i in self.selectedIndexes()})
 
     def mouseReleaseEvent(self, event):
         if self._check_cell_at(event) is not None:  # 기본 동작이 체크를 한 번 더 바꾸지 않도록
@@ -302,7 +330,8 @@ class ModTable(QTableWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        if self._check_cell_at(event) is not None:  # 빠른 두 번 클릭 = 두 번 토글
+        # 더블클릭에는 따로 기능이 없음: 빠른 두 번 클릭 = 클릭 두 번 (체크 / 선택이 두 번 바뀜)
+        if event.button() == Qt.LeftButton:
             self.mousePressEvent(event)
             return
         super().mouseDoubleClickEvent(event)
@@ -323,8 +352,3 @@ class ModTable(QTableWidget):
                            lambda: QDesktopServices.openUrl(QUrl(project_page_url(mods[0].project))))
         menu.addAction(f"삭제 ({len(mods)}개)" if len(mods) > 1 else "삭제", self.delete_requested.emit)
         menu.exec(self.viewport().mapToGlobal(pos))
-
-    def _open_project_page(self, row: int, _col: int) -> None:
-        # 체크박스 칸의 더블클릭은 mouseDoubleClickEvent에서 체크 두 번으로 처리되어 여기 오지 않음
-        if project := self.mod_at(row).project:
-            QDesktopServices.openUrl(QUrl(project_page_url(project)))

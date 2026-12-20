@@ -19,6 +19,7 @@ from .workers import IconWorker, ResolveWorker, SearchWorker, install_worker
 
 ROLE_PID = Qt.UserRole        # 검색 결과(최상위) 항목의 project_id
 ROLE_NODE = Qt.UserRole + 1   # 의존 모드 항목의 PlanNode / 최상위 항목의 해석 결과
+ROLE_SAVED = Qt.UserRole + 2  # 비활성 동안 빈 체크박스로 보여 줄 때 기억해 둔 원래 체크 상태
 KIND_TEXT = {"required": "필수 의존 모드", "optional": "선택 의존 모드",
              "incompatible": "함께 쓰면 안 되는 모드"}
 PAGE_SIZE = 20
@@ -296,11 +297,19 @@ class AddModDialog(ThreadRunner, QDialog):
         return True
 
     def _sync_children(self, item: QTreeWidgetItem, active: bool):
-        """상위 항목이 빠지면 하위 의존 모드는 고를 수 없게 흐리게."""
+        """상위 항목이 빠지면 하위 의존 모드는 고를 수 없게 흐리게.
+        비활성일 때는 설치되지 않으므로 빈 체크박스로 보여 주고, 다시 활성이 되면 원래 체크 상태로 되돌림."""
         for i in range(item.childCount()):
             child = item.child(i)
             if self._installable(child):
                 child.setFlags(Qt.ItemIsUserCheckable | (Qt.ItemIsEnabled if active else Qt.NoItemFlags))
+                saved = child.data(self.COL_NAME, ROLE_SAVED)
+                if not active and saved is None:
+                    child.setData(self.COL_NAME, ROLE_SAVED, child.checkState(self.COL_NAME))
+                    child.setCheckState(self.COL_NAME, Qt.Unchecked)
+                elif active and saved is not None:
+                    child.setCheckState(self.COL_NAME, Qt.CheckState(saved))
+                    child.setData(self.COL_NAME, ROLE_SAVED, None)
                 child_active = active and child.checkState(self.COL_NAME) == Qt.Checked
             else:
                 child.setDisabled(not active)

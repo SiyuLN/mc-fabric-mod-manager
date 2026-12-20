@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import modrinth_api as api
-from .dependencies import lookup_version_projects, version_dependencies
+from .dependencies import FABRIC_API, lookup_version_projects, version_dependencies
 from .mods import pick_version
 
 MAX_DEPTH = 4  # 의존 모드의 의존 모드… 를 몇 단계까지 따라갈지
@@ -66,6 +66,8 @@ class Resolver:
         v2p = lookup_version_projects([node.version])
         wanted = [d for d in version_dependencies(node.version, v2p)
                   if d.project_id not in ancestors | {pid}
+                  # Fabric API는 거의 모든 모드가 쓰므로, 이미 설치되어 있으면 트리에 보여 주지 않음
+                  and not (d.project_id == FABRIC_API and d.project_id in self.installed)
                   and (d.kind == "required"
                        or (d.kind == "optional" and kind == "root")
                        or (d.kind == "incompatible" and d.project_id in self.installed))]

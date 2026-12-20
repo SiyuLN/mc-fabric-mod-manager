@@ -84,9 +84,16 @@ class DependencyIndex:
         """이 모드가 필요로 하는 모드 (필수 + 선택)."""
         return [d for d in mod.dependencies if d.kind in USES]
 
-    def missing_required(self, mod: LocalMod) -> list[str]:
+    def missing(self, mod: LocalMod, kind: str) -> list[str]:
+        """설치되지 않은 의존 모드 (kind: "required" | "optional")."""
         return [d.project_id for d in mod.dependencies
-                if d.kind == "required" and not self.is_installed(d.project_id)]
+                if d.kind == kind and not self.is_installed(d.project_id)]
+
+    def missing_required(self, mod: LocalMod) -> list[str]:
+        return self.missing(mod, "required")
+
+    def missing_optional(self, mod: LocalMod) -> list[str]:
+        return self.missing(mod, "optional")
 
     def conflicts(self, mod: LocalMod) -> list[str]:
         """함께 쓰면 안 되는데 설치되어 있는 모드."""

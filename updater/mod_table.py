@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from html import escape
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
 )
 
 from .dependencies import DependencyIndex
+from .links import LINK_HINT, LinkMixin
 from .modrinth_api import project_page_url
 from .mods import LocalMod, Status, primary_file
 from .ui_common import ICON_SIZE, rounded_icon
@@ -90,10 +91,13 @@ class _HighlightDelegate(QStyledItemDelegate):
         super().initStyleOption(option, index)
         if self._selected:  # 관련 모드 배경색이 선택 배경을 덮지 않게
             option.backgroundBrush = QBrush()
+        if self.parent().is_hovered(index):  # 마우스가 올라간 모드 이름(링크)
+            option.font.setUnderline(True)
 
 
-class ModTable(QTableWidget):
+class ModTable(LinkMixin, QTableWidget):
     COL_CHECK, COL_NAME, COL_CURRENT, COL_LATEST, COL_DEPS, COL_STATUS = range(6)
+    LINK_COLUMN = COL_NAME
     HEADERS = ["", "모드", "현재 버전", "최신 버전", "의존 관계", "상태"]
 
     selection_changed = Signal()       # 업데이트 체크 상태가 바뀜
@@ -111,6 +115,7 @@ class ModTable(QTableWidget):
         self._colors: dict | None = None
         self._outdated_only = False
         self._placeholder = EMPTY_HINT
+        self._init_links()
         self._setup()
         self.itemChanged.connect(lambda _item: self.selection_changed.emit())
         self.itemSelectionChanged.connect(self._on_row_selection)
@@ -167,6 +172,7 @@ class ModTable(QTableWidget):
         ordered = sorted(mods, key=lambda m: (STATUS_ORDER[m.status], m.title.lower()))
         self.blockSignals(True)
         self.clearSelection()
+        self._set_hover(QModelIndex())
         self.setRowCount(0)
         self.setRowCount(len(ordered))
         for row, mod in enumerate(ordered):
@@ -189,7 +195,7 @@ class ModTable(QTableWidget):
 
         name = QTableWidgetItem(mod.title)
         if mod.project:
-            name.setToolTip("우클릭하면 Modrinth 페이지를 열 수 있습니다.")
+            name.setToolTip(f"{mod.title}\n\n{LINK_HINT}")
         if pid := mod.project_id:
             self._rows_by_project.setdefault(pid, []).append(row)
             if pid in self._icons:
@@ -331,7 +337,18 @@ class ModTable(QTableWidget):
         index = self.indexAt(event.position().toPoint())
         return index.row() if index.isValid() and index.column() == self.COL_CHECK else None
 
+    def is_link(self, index: QModelIndex) -> bool:
+        """Modrinth에 등록된 모드의 이름만 링크."""
+        return super().is_link(index) and bool(self.mod_at(index.row()).project)
+
     def mousePressEvent(self, event):
+        # 이름(링크) 클릭은 페이지만 열고 행 선택은 그대로 둡니다. (Ctrl / Shift 클릭은 여러 개 선택)
+        self._pressed_link = QPersistentModelIndex()
+        if (event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
+                and (link := self.link_at(event)).isValid()):
+            self._pressed_link = QPersistentModelIndex(link)
+            event.accept()
+            return
         # 체크박스 칸은 선택할 수 없는 칸이라 기본 동작에 맡기면 선택이 풀립니다.
         # 우클릭은 다른 칸과 똑같이: 이미 선택된 행이면 그대로, 아니면 그 행을 선택 → 메뉴 표시
         if (row := self._check_cell_at(event, Qt.RightButton)) is not None:
@@ -358,7 +375,18 @@ class ModTable(QTableWidget):
     def _selected_rows(self) -> list[int]:
         return sorted({i.row() for i in self.selectedIndexes()})
 
+    def mouseMoveEvent(self, event):
+        if self._pressed_link.isValid():  # 링크를 누른 채 끌어도 행이 선택되지 않도록
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event):
+        if self._pressed_link.isValid():
+            if (link := self._take_clicked_link(event)).isValid():
+                QDesktopServices.openUrl(QUrl(project_page_url(self.mod_at(link.row()).project)))
+            event.accept()
+            return
         if self._check_cell_at(event) is not None:  # 기본 동작이 체크를 한 번 더 바꾸지 않도록
             event.accept()
             return
@@ -367,6 +395,9 @@ class ModTable(QTableWidget):
     def mouseDoubleClickEvent(self, event):
         # 더블클릭에는 따로 기능이 없음: 빠른 두 번 클릭 = 클릭 두 번 (체크 / 선택이 두 번 바뀜)
         if event.button() == Qt.LeftButton:
+            if event.modifiers() == Qt.NoModifier and self.link_at(event).isValid():
+                event.accept()  # 이름을 더블클릭해도 페이지는 한 번만 열기
+                return
             self.mousePressEvent(event)
             return
         super().mouseDoubleClickEvent(event)
@@ -382,9 +413,6 @@ class ModTable(QTableWidget):
             return
         mods = self.selected_mods()
         menu = QMenu(self)
-        if len(mods) == 1 and mods[0].project:
-            menu.addAction("Modrinth 페이지 열기",
-                           lambda: QDesktopServices.openUrl(QUrl(project_page_url(mods[0].project))))
         if self._index and (missing := self._index.missing_dependencies(mods)):
             menu.addAction(f"미설치 의존 모드 설치… ({len(missing)})", self.install_deps_requested.emit)
         menu.addAction(f"삭제 ({len(mods)}개)" if len(mods) > 1 else "삭제", self.delete_requested.emit)

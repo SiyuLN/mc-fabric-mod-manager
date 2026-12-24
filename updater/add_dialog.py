@@ -8,15 +8,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QTreeWidgetItem, QVBoxLayout,
 )
 
 from .config import LOADER
 from .dependencies import MissingDependency
+from .links import LINK_HINT, LinkTree
+from .modrinth_api import project_page_url
 from .mods import primary_file
 from .resolver import PlanNode, Resolver
 from .ui_common import ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, rounded_icon, show_result
@@ -94,7 +96,7 @@ class AddModDialog(ThreadRunner, QDialog):
             self.query_edit.hide()
             self.search_btn.hide()
 
-        t = self.tree = QTreeWidget()
+        t = self.tree = LinkTree()
         t.setHeaderLabels(["모드", "사용하는 모드" if self.preset is not None else "설명", "상태 / 설치할 버전"])
         t.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         t.setUniformRowHeights(False)
@@ -108,6 +110,7 @@ class AddModDialog(ThreadRunner, QDialog):
         t.setColumnWidth(self.COL_NAME, 300)
         t.setColumnWidth(self.COL_STATE, 180)
         t.itemChanged.connect(self._on_item_changed)
+        t.link_clicked.connect(self._open_page)
         lay.addWidget(t, 1)
 
         more_row = QHBoxLayout()
@@ -155,6 +158,13 @@ class AddModDialog(ThreadRunner, QDialog):
         if color_key:
             item.setForeground(self.COL_STATE, QColor(self.colors[color_key]))
 
+    def _open_page(self, item: QTreeWidgetItem):
+        """이름 클릭 → Modrinth 페이지. (주소에 slug 대신 project_id를 써도 열림)"""
+        node: PlanNode | None = item.data(self.COL_NAME, ROLE_NODE)
+        pid = item.data(self.COL_NAME, ROLE_PID) or (node.project_id if node else None)
+        if pid:
+            QDesktopServices.openUrl(QUrl(project_page_url({"slug": pid})))
+
     # ================================================================ 검색
     def _search(self, more: bool = False):
         if self._busy:
@@ -197,7 +207,7 @@ class AddModDialog(ThreadRunner, QDialog):
         item.setText(self.COL_NAME, hit["title"])
         # 이름이 잘려도 볼 수 있게: 이름 + 작성자 + 다운로드 수
         item.setToolTip(self.COL_NAME, f"{hit['title']}\n작성자: {hit.get('author', '—')}\n"
-                                       f"다운로드: {format_count(hit.get('downloads', 0))}")
+                                       f"다운로드: {format_count(hit.get('downloads', 0))}\n\n{LINK_HINT}")
         item.setText(self.COL_INFO, hit.get("description", ""))
         item.setToolTip(self.COL_INFO, hit.get("description", ""))
         if pid in self._icons:
@@ -241,7 +251,7 @@ class AddModDialog(ThreadRunner, QDialog):
         item = QTreeWidgetItem()
         item.setData(self.COL_NAME, ROLE_PID, dep.project_id)
         item.setText(self.COL_NAME, dep.title)
-        item.setToolTip(self.COL_NAME, dep.title)
+        item.setToolTip(self.COL_NAME, f"{dep.title}\n\n{LINK_HINT}")
         # 필수 / 선택은 글자색으로 구분 (필수 빨강, 선택 주황), 사용처가 여러 개면 '외 n개'
         users = dep.users[0] + (f" 외 {len(dep.users) - 1}개" if len(dep.users) > 1 else "")
         item.setText(self.COL_INFO, users)
@@ -351,7 +361,7 @@ class AddModDialog(ThreadRunner, QDialog):
             it = QTreeWidgetItem(parent)
             it.setData(self.COL_NAME, ROLE_NODE, child)
             it.setText(self.COL_NAME, child.title)
-            it.setToolTip(self.COL_NAME, child.title)
+            it.setToolTip(self.COL_NAME, f"{child.title}\n\n{LINK_HINT}")
             it.setText(self.COL_INFO, KIND_TEXT[child.kind])
             it.setForeground(self.COL_INFO, QColor(self.colors["warn" if child.kind == "incompatible" else "muted"]))
             if child.kind == "incompatible":

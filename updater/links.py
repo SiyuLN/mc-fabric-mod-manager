@@ -1,7 +1,7 @@
 """목록의 모드 이름을 링크처럼 클릭할 수 있게 하는 도우미 (메인 표, 모드 추가 / 의존 모드 설치 창)."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QModelIndex, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem
 
@@ -98,13 +98,17 @@ class LinkMixin:
 class _LinkDelegate(QStyledItemDelegate):
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
-        if self.parent().is_hovered(index):
+        tree = self.parent()
+        if tree.is_hovered(index):
             option.font.setUnderline(True)
+        if tree.child_icon_size and index.parent().isValid() and not option.icon.isNull():
+            option.decorationSize = QSize(tree.child_icon_size, tree.child_icon_size)
 
 
 class LinkTree(LinkMixin, QTreeWidget):
     """첫 번째 열의 이름이 링크인 트리."""
     link_clicked = Signal(QTreeWidgetItem)
+    child_icon_size = 0  # 하위 항목 아이콘 크기 (0 = 최상위와 같음). 화면 배율과 상관없이 이 크기로 그림
 
     def __init__(self, parent=None):
         super().__init__(parent)

@@ -1,13 +1,15 @@
 """새로 설치할 모드의 설치 계획 (의존 모드 트리) 만들기 (Qt 비의존)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from . import modrinth_api as api
 from .dependencies import FABRIC_API, lookup_version_projects, version_dependencies
-from .mods import pick_version
+from .mods import Dependency, pick_version
 
 MAX_DEPTH = 4  # 의존 모드의 의존 모드… 를 몇 단계까지 따라갈지
+MAX_REQUESTS = 6  # 버전 목록을 동시에 요청할 최대 개수
 
 
 @dataclass
@@ -52,37 +54,56 @@ class Resolver:
         project = self._get_projects([project_id]).get(project_id)
         if not project:
             raise api.ModrinthError("프로젝트 정보를 찾을 수 없습니다.")
-        return self._node(project, "root", depth=0, ancestors=frozenset())
+        root = PlanNode(project, "root", installed=project_id in self.installed)
+        # 한 단계씩 내려가며, 같은 단계에 필요한 정보는 한꺼번에 받습니다. (노드, 상위 모드들)
+        level: list[tuple[PlanNode, frozenset[str]]] = [(root, frozenset())]
+        for depth in range(MAX_DEPTH + 1):
+            level = [(n, up) for n, up in level if not n.installed and n.kind != "incompatible"]
+            if not level:
+                break
+            self._load_versions({n.project_id for n, _ in level})
+            for node, _ in level:
+                node.version = self._versions[node.project_id]
+            level = [(n, up) for n, up in level if n.version]
+            if depth < MAX_DEPTH:
+                level = self._add_children(level)
+        return root
 
-    def _node(self, project: dict, kind: str, depth: int, ancestors: frozenset[str]) -> PlanNode:
-        pid = project["id"]
-        node = PlanNode(project, kind, installed=pid in self.installed)
-        if node.installed or kind == "incompatible":
-            return node
-        node.version = self._best_version(pid)
-        if not node.version or depth >= MAX_DEPTH:
-            return node
+    def _add_children(self, level: list[tuple[PlanNode, frozenset[str]]]
+                      ) -> list[tuple[PlanNode, frozenset[str]]]:
+        """각 노드에 의존 모드를 붙이고, 새로 붙인 노드들(다음 단계)을 돌려줍니다."""
+        v2p = lookup_version_projects([n.version for n, _ in level])
+        wanted = [(n, up | {n.project_id}, d) for n, up in level
+                  for d in version_dependencies(n.version, v2p) if self._wanted(n, up, d)]
+        projects = self._get_projects(list({d.project_id for _, _, d in wanted}))
+        children = []
+        for node, ancestors, d in wanted:
+            if project := projects.get(d.project_id):
+                child = PlanNode(project, d.kind, installed=d.project_id in self.installed)
+                node.children.append(child)
+                children.append((child, ancestors))
+        return children
 
-        v2p = lookup_version_projects([node.version])
-        wanted = [d for d in version_dependencies(node.version, v2p)
-                  if d.project_id not in ancestors | {pid}
-                  # Fabric API는 거의 모든 모드가 쓰므로, 이미 설치되어 있으면 트리에 보여 주지 않음
-                  and not (d.project_id == FABRIC_API and d.project_id in self.installed)
-                  and (d.kind == "required"
-                       or (d.kind == "optional" and kind == "root")
-                       or (d.kind == "incompatible" and d.project_id in self.installed))]
-        projects = self._get_projects([d.project_id for d in wanted])
-        for d in wanted:
-            if d.project_id in projects:
-                node.children.append(
-                    self._node(projects[d.project_id], d.kind, depth + 1, ancestors | {pid}))
-        return node
+    def _wanted(self, node: PlanNode, ancestors: frozenset[str], dep: Dependency) -> bool:
+        if dep.project_id in ancestors:
+            return False
+        installed = dep.project_id in self.installed
+        # Fabric API는 거의 모든 모드가 쓰므로, 이미 설치되어 있으면 트리에 보여 주지 않음
+        if dep.project_id == FABRIC_API and installed:
+            return False
+        return (dep.kind == "required"
+                or (dep.kind == "optional" and node.kind == "root")
+                or (dep.kind == "incompatible" and installed))
 
-    def _best_version(self, project_id: str) -> dict | None:
-        if project_id not in self._versions:
-            versions = api.get_project_versions(project_id, [self.loader], [self.game_version])
-            self._versions[project_id] = pick_version(versions, self.include_prerelease)
-        return self._versions[project_id]
+    def _load_versions(self, ids: set[str]) -> None:
+        """설치할 버전을 동시에 조회."""
+        missing = [i for i in ids if i not in self._versions]
+        if not missing:
+            return
+        with ThreadPoolExecutor(max_workers=MAX_REQUESTS) as pool:
+            results = pool.map(lambda i: api.get_project_versions(i, [self.loader], [self.game_version]), missing)
+            for pid, versions in zip(missing, results):
+                self._versions[pid] = pick_version(versions, self.include_prerelease)
 
     def _get_projects(self, ids: list[str]) -> dict[str, dict]:
         missing = [i for i in ids if i not in self._projects]

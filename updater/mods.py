@@ -196,7 +196,7 @@ def _primary_target(version: dict | None, folder: Path) -> tuple[dict, Path]:
 def _download_part(file: dict, target: Path, progress_cb: ByteProgress | None) -> Path:
     """.part 로 받아서 해시 검증 (마인크래프트는 .jar만 로드하므로 안전)."""
     tmp = target.with_name(target.name + ".part")
-    api.download_file(file["url"], tmp, file["hashes"].get("sha1"), progress_cb)
+    api.download_file(file["url"], tmp, file["hashes"], progress_cb)
     return tmp
 
 

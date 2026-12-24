@@ -45,7 +45,7 @@ class UpdateDialog(QDialog):
 
         lay.addSpacing(2)
         lay.addWidget(QLabel("게임이 실행 중이면 먼저 종료하세요.\n"
-                             + ("‘기존 파일 백업’이 켜져 있어 이전 파일은 mods 폴더 안 backup 폴더로 옮깁니다."
+                             + ("‘기존 파일 백업’이 켜져 있어 이전 파일은 모드 폴더 안 backup 폴더로 옮깁니다."
                                 if backup else "‘기존 파일 백업’이 꺼져 있어 이전 파일을 삭제합니다."),
                              objectName="muted"))
 

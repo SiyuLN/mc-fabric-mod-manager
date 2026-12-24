@@ -101,6 +101,7 @@ class AddModDialog(ThreadRunner, QDialog):
         t = self.tree = LinkTree()
         t.setHeaderLabels(["모드", "사용하는 모드" if self.preset is not None else "설명", "상태 / 설치할 버전"])
         t.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+        t.child_icon_size = CHILD_ICON_SIZE
         t.setUniformRowHeights(False)
         t.setAnimated(True)
         t.setFocusPolicy(Qt.NoFocus)

@@ -125,11 +125,16 @@ class BatchWorker(QThread):
                 break
             self.progress.emit(i, len(self.items), title)
             try:
-                job(self.file_progress.emit)
+                job(self._on_bytes)
                 ok += 1
             except Exception as e:
                 errors.append((title, str(e)))
         self.done.emit(ok, errors)
+
+    def _on_bytes(self, received: int, total: int):
+        if self.isInterruptionRequested():  # 창을 닫으면 받던 파일도 바로 중단 (.part는 지워짐)
+            raise api.ModrinthError("중단했습니다.")
+        self.file_progress.emit(received, total)
 
 
 def update_worker(mods: list[LocalMod], backup_dir: Path | None) -> BatchWorker:

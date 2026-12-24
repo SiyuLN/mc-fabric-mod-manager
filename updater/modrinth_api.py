@@ -4,7 +4,9 @@
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import http.client
 import json
 import ssl
 import time
@@ -63,9 +65,15 @@ def _open(req: urllib.request.Request, timeout: float = TIMEOUT, retries: int = 
                     wait = 5
                 time.sleep(min(max(wait, 1), 60))
                 continue
+            if e.code in (502, 503, 504) and attempt < retries:  # 서버의 일시적인 오류
+                time.sleep(1 + attempt)
+                continue
+            if e.code == 410:  # Modrinth가 이 API 버전을 완전히 종료했을 때
+                raise ModrinthError("Modrinth API가 바뀌어 이 버전의 프로그램에서는 사용할 수 없습니다. "
+                                    "새 버전이 있는지 확인하세요.") from e
             raise ModrinthError(f"HTTP {e.code} {e.reason}: {req.full_url}") from e
         except urllib.error.URLError as e:
-            raise ModrinthError(f"네트워크 오류: {e.reason}") from e
+            raise ModrinthError(f"서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.\n({e.reason})") from e
         except TimeoutError as e:
             raise ModrinthError("요청 시간이 초과되었습니다.") from e
     raise ModrinthError("요청 한도를 초과했습니다. 잠시 후 다시 시도하세요.")
@@ -76,15 +84,18 @@ def _api(method: str, path: str, *, params: dict | None = None, body: dict | Non
     if params:
         url += "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}  # 압축해서 받으면 용량이 1/4 정도
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with _open(req) as resp:
-            return json.load(resp)
-    except OSError as e:  # 응답 읽는 중 끊김/타임아웃
+            raw = resp.read()
+            if resp.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+            return json.loads(raw)
+    except (OSError, EOFError, ValueError, http.client.HTTPException) as e:  # 끊김, 타임아웃, 깨진 응답
         raise ModrinthError(f"응답을 읽는 중 오류: {e}") from e
 
 
@@ -146,9 +157,11 @@ def get_versions(ids: list[str]) -> dict[str, dict]:
 
 
 def get_project_versions(project_id: str, loaders: list[str], game_versions: list[str]) -> list[dict]:
-    """조건에 맞는 프로젝트의 버전 목록. GET /project/{id}/version"""
+    """조건에 맞는 프로젝트의 버전 목록. GET /project/{id}/version
+    변경 기록은 쓰지 않으므로 빼고 받습니다(API 문서 권장)."""
     return _api("GET", f"/project/{project_id}/version",
-                params={"loaders": json.dumps(loaders), "game_versions": json.dumps(game_versions)})
+                params={"loaders": json.dumps(loaders), "game_versions": json.dumps(game_versions),
+                        "include_changelog": "false"})
 
 
 def search_projects(query: str, loader: str, game_version: str | None,
@@ -186,14 +199,15 @@ def fetch_bytes(url: str, timeout: float = 15) -> bytes:
     try:
         with _open(urllib.request.Request(url), timeout=timeout, retries=0) as resp:
             return resp.read()
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise ModrinthError(str(e)) from e
 
 
-def download_file(url: str, dest: Path, sha1: str | None = None,
+def download_file(url: str, dest: Path, hashes: dict[str, str],
                   progress_cb: ByteProgress | None = None) -> None:
-    """dest로 내려받고 sha1이 주어지면 검증. 실패하면 dest를 지웁니다."""
-    h = hashlib.sha1()
+    """dest로 내려받고 해시(sha512, 없으면 sha1)를 검증. 실패하면 dest를 지웁니다."""
+    algorithm = "sha512" if hashes.get("sha512") else "sha1"
+    h = hashlib.new(algorithm)
     try:
         with _open(urllib.request.Request(url)) as resp, open(dest, "wb") as f:
             total = int(resp.headers.get("Content-Length") or 0)
@@ -204,9 +218,12 @@ def download_file(url: str, dest: Path, sha1: str | None = None,
                 received += len(chunk)
                 if progress_cb:
                     progress_cb(received, total)
+    except (OSError, http.client.HTTPException) as e:
+        dest.unlink(missing_ok=True)
+        raise ModrinthError(f"다운로드 중 오류: {e}") from e
     except BaseException:
         dest.unlink(missing_ok=True)
         raise
-    if sha1 and h.hexdigest() != sha1.lower():
+    if h.hexdigest() != hashes.get(algorithm, "").lower():
         dest.unlink(missing_ok=True)
         raise ModrinthError("다운로드한 파일의 해시가 일치하지 않습니다.")

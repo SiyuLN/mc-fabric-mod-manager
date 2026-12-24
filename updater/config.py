@@ -24,5 +24,5 @@ def default_mods_folder() -> Path:
 
 
 def new_backup_dir(mods_folder: Path) -> Path:
-    """mods 폴더 안의 'backup 날짜-시간' 폴더. Fabric은 하위 폴더의 jar를 로드하지 않습니다."""
+    """모드 폴더 안의 'backup 날짜-시간' 폴더. Fabric은 하위 폴더의 jar를 로드하지 않습니다."""
     return mods_folder / f"backup {datetime.now():%Y%m%d-%H%M%S}"

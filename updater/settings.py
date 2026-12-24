@@ -29,6 +29,15 @@ class AppSettings:
         self._s.setValue("backup", value)
 
     @property
+    def game_version(self) -> str:
+        """마지막으로 업데이트 확인을 마친 게임 버전 ("" = 아직 없음)."""
+        return self._s.value("game_version", "")
+
+    @game_version.setter
+    def game_version(self, value: str) -> None:
+        self._s.setValue("game_version", value)
+
+    @property
     def theme(self) -> str:
         return self._s.value("theme", DEFAULT_THEME)
 

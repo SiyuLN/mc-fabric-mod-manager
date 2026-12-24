@@ -251,14 +251,11 @@ def install_item(item: ImportItem, pack_path: Path, folder: Path, backup_dir: Pa
 def _download(file: PackFile, tmp: Path, progress_cb: ByteProgress | None) -> None:
     for i, url in enumerate(file.urls):  # 여러 주소가 있으면 되는 것까지 차례로
         try:
-            api.download_file(url, tmp, file.sha1, progress_cb)
-            break
+            api.download_file(url, tmp, {"sha512": file.sha512}, progress_cb)
+            return
         except ModrinthError:
             if i == len(file.urls) - 1:
                 raise
-    with open(tmp, "rb") as f:
-        if hashlib.file_digest(f, "sha512").hexdigest() != file.sha512:
-            raise ModrinthError("다운로드한 파일의 해시가 일치하지 않습니다.")
 
 
 def _extract(pack_path: Path, file: PackFile, tmp: Path) -> None:

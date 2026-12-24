@@ -195,7 +195,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.status_label = QLabel("폴더를 선택하고 ‘업데이트 확인’을 누르세요.", objectName="muted")
         self.progress = BatchProgressBar(220)
         self.backup_check = QCheckBox(
-            "기존 파일 백업", toolTip="mods 폴더 안의 'backup 날짜-시간' 폴더로 이전 파일을 옮깁니다.")
+            "기존 파일 백업", toolTip="모드 폴더 안의 'backup 날짜-시간' 폴더로 이전 파일을 옮깁니다.")
         self.update_btn = QPushButton("선택 항목 업데이트", objectName="primary", enabled=False)
         self.update_btn.clicked.connect(self._update_selected)
 
@@ -298,7 +298,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.gv_combo.clear()
         for v in releases:  # 최신순
             self.gv_combo.addItem(v, v)
-        self.gv_combo.setCurrentIndex(0)  # 기본값: 최신 릴리스
+        # 마지막으로 확인한 버전. 처음 실행했거나 목록에 없으면 최신 릴리스
+        self.gv_combo.setCurrentIndex(max(0, self.gv_combo.findData(self.settings.game_version)))
 
     def _on_tags_failed(self, msg: str):
         self.status_label.setText(f"게임 버전 목록을 불러오지 못했습니다: {msg}")
@@ -306,8 +307,24 @@ class MainWindow(ThreadRunner, QMainWindow):
     # ================================================================ 폴더
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, "mods 폴더 선택", str(self.folder))
-        if path:
-            self.folder_edit.setText(path)
+        if path and Path(path) != self.folder:
+            self.folder_edit.setText(str(Path(path)))
+            self._save_settings()
+            self._clear_mods()
+
+    def _clear_mods(self):
+        """다른 폴더를 고르면 이전 폴더의 모드에 작업하지 않도록 목록을 비웁니다."""
+        self.mods, self.dep_index, self._checked_gv = [], DependencyIndex([], {}), ""
+        self.table.set_placeholder(EMPTY_HINT)
+        self.table.set_mods([], self.dep_index)
+        self._update_summary()
+        self.checked_version_label.setText("확인 버전: —")
+        self._set_busy(False, "폴더를 바꿨습니다. ‘업데이트 확인’을 누르세요.")
+
+    def _warn_no_folder(self):
+        # 보이지 않는 줄바꿈 방지 문자를 넣어 'C:' 뒤에서 경로가 끊기지 않게 함
+        path = str(self.folder).replace(":", ":\u2060")
+        QMessageBox.warning(self, "폴더 없음", f"폴더를 찾을 수 없습니다. ‘찾아보기…’로 다시 골라 주세요.\n\n{path}")
 
     def _open_folder(self):
         if self.folder.is_dir():
@@ -316,7 +333,7 @@ class MainWindow(ThreadRunner, QMainWindow):
     # ================================================================ 업데이트 확인
     def _scan(self):
         if not self.folder.is_dir():
-            QMessageBox.warning(self, "폴더 없음", f"폴더를 찾을 수 없습니다:\n{self.folder}")
+            self._warn_no_folder()
             return
         self._save_settings()
         self._scan_prerelease = self.prerelease_check.isChecked()
@@ -344,6 +361,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.mods = mods
         self.dep_index = DependencyIndex(mods, projects)
         self._checked_gv = game_version
+        if game_version:
+            self.settings.game_version = game_version
         self.table.set_placeholder("이 폴더에 .jar 파일이 없습니다." if not mods else EMPTY_HINT)
         self.table.set_mods(mods, self.dep_index)
         self._update_summary()
@@ -468,7 +487,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         if self._busy:
             return
         if not self.folder.parent.is_dir():  # mods 폴더 자체는 없으면 설치할 때 만듦
-            QMessageBox.warning(self, "폴더 없음", f"폴더를 찾을 수 없습니다:\n{self.folder}")
+            self._warn_no_folder()
             return
         documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
         path, _ = QFileDialog.getOpenFileName(self, "목록 가져오기", documents, PACK_FILTER)

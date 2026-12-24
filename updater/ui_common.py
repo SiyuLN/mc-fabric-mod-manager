@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QMessageBox, QProgressBar, QWidget
 
 ICON_SIZE = 28
@@ -80,7 +80,7 @@ def show_result(parent: QWidget, title: str, message: str, errors: list[tuple[st
                 backup_dir: Path | None = None) -> None:
     """작업 결과 알림. 실패가 있으면 경고 창에 목록을 덧붙이고, 백업했으면 '백업 폴더 열기' 버튼을 넣습니다."""
     if backup_dir:
-        message += f"\n\n이전 파일은 mods 폴더 안 백업 폴더에 보관했습니다.\n{backup_dir.name}"
+        message += f"\n\n이전 파일은 모드 폴더 안 백업 폴더에 보관했습니다.\n{backup_dir.name}"
     if errors:
         message += "\n\n실패:\n" + "\n".join(f"• {name}: {err}" for name, err in errors)
     has_backup = backup_dir is not None and backup_dir.is_dir()
@@ -106,8 +106,12 @@ def rounded_icon(data: bytes, size: int = ICON_SIZE, radius: int = 7) -> QIcon |
     src = QPixmap()
     if not src.loadFromData(data):
         return None
-    src = src.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-    out = QPixmap(size, size)
+    ratio = QGuiApplication.instance().devicePixelRatio()  # 화면 배율이 높으면 그만큼 촘촘하게 그림
+    pixels = round(size * ratio)
+    src = src.scaled(pixels, pixels, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    src.setDevicePixelRatio(ratio)
+    out = QPixmap(pixels, pixels)
+    out.setDevicePixelRatio(ratio)
     out.fill(Qt.transparent)
     p = QPainter(out)
     p.setRenderHint(QPainter.Antialiasing)

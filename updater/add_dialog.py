@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Iterator
 
 from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTreeWidgetItem, QVBoxLayout,
@@ -30,6 +30,7 @@ ROLE_SAVED = Qt.UserRole + 2  # 비활성 동안 빈 체크박스로 보여 줄 
 KIND_TEXT = {"required": "필수 의존 모드", "optional": "선택 의존 모드",
              "incompatible": "함께 쓰면 안 되는 모드"}
 PAGE_SIZE = 20
+CHILD_ICON_SIZE = 20  # 하위 의존 모드 아이콘 (직접 고른 모드와 구분되게 조금 작게)
 IDLE_TEXT = "—"  # 체크하지 않아 아직 설치할 버전을 확인하지 않은 항목 (메인 테이블의 "값 없음"과 같은 기호)
 
 
@@ -60,7 +61,8 @@ class AddModDialog(ThreadRunner, QDialog):
         self._init_threads()
         self._resolved: dict[str, PlanNode] = {}   # project_id -> 설치 계획 (검색이 바뀌어도 유지)
         self._resolving: set[str] = set()
-        self._icons: dict[str, object] = {}
+        self._icons: dict[str, QIcon] = {}         # project_id -> 최상위 항목용 아이콘
+        self._child_icons: dict[str, QIcon] = {}   # project_id -> 하위 의존 모드용 작은 아이콘
         self._offset = 0
         self._busy = False
         self._updating = False  # 코드에서 체크를 바꿀 때 itemChanged 무시
@@ -195,10 +197,7 @@ class AddModDialog(ThreadRunner, QDialog):
         self.status_label.setText(f"검색 결과 {total:,}개 중 {shown}개" if total else "검색 결과가 없습니다.")
         self._update_install_button()
 
-        urls = {h["project_id"]: h["icon_url"] for h in hits
-                if h.get("icon_url") and h["project_id"] not in self._icons}
-        if urls:
-            self._start(IconWorker(urls), icon_ready=self._on_icon)
+        self._load_icons({h["project_id"]: h.get("icon_url") for h in hits})
 
     def _hit_item(self, hit: dict) -> QTreeWidgetItem:
         pid = hit["project_id"]
@@ -242,10 +241,7 @@ class AddModDialog(ThreadRunner, QDialog):
             if item.checkState(self.COL_NAME) == Qt.Checked:
                 self._on_top_checked(item)
         self._update_install_button()
-        urls = {d.project_id: d.project["icon_url"] for d in deps
-                if d.project and d.project.get("icon_url")}
-        if urls:
-            self._start(IconWorker(urls), icon_ready=self._on_icon)
+        self._load_icons({d.project_id: d.project.get("icon_url") for d in deps if d.project})
 
     def _preset_item(self, dep: MissingDependency) -> QTreeWidgetItem:
         item = QTreeWidgetItem()
@@ -280,14 +276,31 @@ class AddModDialog(ThreadRunner, QDialog):
         file = primary_file(version)
         self._set_state(item, version["version_number"], "text", file["filename"] if file else "")
 
+    # ================================================================ 아이콘
+    def _load_icons(self, urls: dict[str, str | None]):
+        """아직 받지 않은 아이콘만 받기."""
+        urls = {pid: url for pid, url in urls.items() if url and pid not in self._icons}
+        if urls:
+            self._start(IconWorker(urls), icon_ready=self._on_icon)
+
+    def _child_items(self, parent: QTreeWidgetItem) -> Iterator[QTreeWidgetItem]:
+        """모든 단계의 하위 의존 모드 항목."""
+        for i in range(parent.childCount()):
+            yield parent.child(i)
+            yield from self._child_items(parent.child(i))
+
     def _on_icon(self, project_id: str, data: bytes):
         if not (icon := rounded_icon(data)):
             return
         self._icons[project_id] = icon
+        self._child_icons[project_id] = small = rounded_icon(data, CHILD_ICON_SIZE, 5)
         with self._quiet():  # 아이콘을 넣는 것도 itemChanged를 일으키므로 체크 처리와 구분
             for item in self._top_items():
                 if item.data(self.COL_NAME, ROLE_PID) == project_id:
                     item.setIcon(self.COL_NAME, icon)
+                for child in self._child_items(item):
+                    if child.data(self.COL_NAME, ROLE_NODE).project_id == project_id:
+                        child.setIcon(self.COL_NAME, small)
 
     # ================================================================ 체크 → 의존 모드
     def _on_item_changed(self, item: QTreeWidgetItem, column: int):
@@ -355,12 +368,16 @@ class AddModDialog(ThreadRunner, QDialog):
             self._add_children(item, node)
             item.setExpanded(True)
             self._sync_children(item, True)
+            nodes = [child.data(self.COL_NAME, ROLE_NODE) for child in self._child_items(item)]
+            self._load_icons({n.project_id: n.project.get("icon_url") for n in nodes})
 
     def _add_children(self, parent: QTreeWidgetItem, node: PlanNode):
         for child in node.children:
             it = QTreeWidgetItem(parent)
             it.setData(self.COL_NAME, ROLE_NODE, child)
             it.setText(self.COL_NAME, child.title)
+            if child.project_id in self._child_icons:
+                it.setIcon(self.COL_NAME, self._child_icons[child.project_id])
             it.setToolTip(self.COL_NAME, f"{child.title}\n\n{LINK_HINT}")
             it.setText(self.COL_INFO, KIND_TEXT[child.kind])
             it.setForeground(self.COL_INFO, QColor(self.colors["warn" if child.kind == "incompatible" else "muted"]))

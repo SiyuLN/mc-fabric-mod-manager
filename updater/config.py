@@ -6,8 +6,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-APP_TITLE = "Minecraft Fabric Mod Updater with Modrinth"
-APP_SUBTITLE = "Modrinth에서 설치된 Fabric 로더 모드의 새 버전을 확인하고 한 번에 업데이트합니다."
+APP_TITLE = "MC Fabric Mod Manager"
+APP_SUBTITLE = "Modrinth에서 Fabric 모드를 검색·설치하고, 업데이트와 의존 모드까지 한 곳에서 관리합니다."
 
 LOADER = "fabric"        # 로더 고정
 DEFAULT_THEME = "light"  # 처음 실행할 때의 테마

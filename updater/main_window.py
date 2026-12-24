@@ -16,11 +16,12 @@ from .add_dialog import AddModDialog
 from .config import APP_SUBTITLE, APP_TITLE, LOADER, new_backup_dir
 from .delete_dialog import DeleteDialog
 from .dependencies import DependencyIndex
-from .mod_table import ModTable
+from .mod_table import EMPTY_HINT, ModTable
 from .modrinth_api import ModrinthError
 from .mods import LocalMod, Status, remove_mod
 from .settings import AppSettings
-from .ui_common import BatchProgressBar, ThreadRunner, bullet_list, show_result
+from .ui_common import BatchProgressBar, ThreadRunner, show_result
+from .update_dialog import UpdateDialog
 from .workers import IconWorker, ScanWorker, TagsWorker, update_worker
 
 WINDOW_SIZE = (1100, 680)
@@ -62,6 +63,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.table.selection_changed.connect(self._update_action_button)
         self.table.rows_selected.connect(self._update_delete_button)
         self.table.delete_requested.connect(self._delete_selected)
+        self.table.install_deps_requested.connect(lambda: self._open_deps_dialog(self.table.selected_mods()))
         # 표와 그 아래 정보 줄(개수 · 색 설명)은 한 덩어리로 가깝게
         table_box = QVBoxLayout()
         table_box.setSpacing(6)
@@ -110,7 +112,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             "Alpha / Beta 포함",
             toolTip="체크하면 모드의 Alpha / Beta 버전도 업데이트 대상으로 봅니다.\n"
                     "기본은 Release 버전만 확인합니다.")
-        self.checked_version_label = QLabel("확인 버전: -", objectName="muted")
+        self.checked_version_label = QLabel("확인 버전: —", objectName="muted")
         self.scan_btn = QPushButton("업데이트 확인", objectName="primary")
         self.scan_btn.clicked.connect(self._scan)
 
@@ -128,13 +130,17 @@ class MainWindow(ThreadRunner, QMainWindow):
         return card
 
     def _build_toolbar(self) -> QHBoxLayout:
-        self.add_btn = QPushButton("＋ 모드 추가", objectName="small", enabled=False,
+        self.add_btn = QPushButton("모드 추가", objectName="small", enabled=False,
                                    toolTip="Modrinth에서 모드를 검색해 설치합니다.\n‘업데이트 확인’ 후 사용할 수 있습니다.")
-        self.add_btn.clicked.connect(self._open_add_dialog)
+        self.add_btn.clicked.connect(lambda: self._open_add_dialog())
         self.delete_btn = QPushButton("모드 삭제", objectName="small", enabled=False,
                                       toolTip="목록에서 선택한 모드를 삭제합니다.\n"
                                               "Ctrl / Shift로 여러 개를 고를 수 있고, Delete 키나 우클릭으로도 삭제됩니다.")
         self.delete_btn.clicked.connect(self._delete_selected)
+        self.deps_btn = QPushButton("의존 모드 설치", objectName="small", enabled=False,
+                                    toolTip="목록의 모드들이 필요로 하는데 설치되지 않은 의존 모드를 설치합니다.\n"
+                                            "모드를 우클릭하면 그 모드의 의존 모드만 설치할 수 있습니다.")
+        self.deps_btn.clicked.connect(lambda: self._open_deps_dialog(self.mods))
         self.legend_label = QLabel(objectName="muted", toolTip="목록에서 모드 하나를 선택하면 관련 모드에 색이 표시됩니다.")
         self.only_outdated = QCheckBox("업데이트 가능한 모드만")
         self.only_outdated.toggled.connect(lambda on: self.table.set_outdated_only(on))
@@ -148,6 +154,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         tools.setSpacing(10)
         tools.addWidget(self.add_btn)
         tools.addWidget(self.delete_btn)
+        tools.addWidget(self.deps_btn)
         tools.addSpacing(8)
         tools.addStretch(1)
         tools.addWidget(self.only_outdated)
@@ -199,6 +206,7 @@ class MainWindow(ThreadRunner, QMainWindow):
                   self.select_all_btn, self.select_none_btn, self.backup_check, self.table):
             w.setEnabled(not busy)
         self.add_btn.setEnabled(not busy and bool(self._checked_gv))
+        self._update_deps_button()
         self._update_delete_button()
         self.progress.setVisible(busy)
         if busy:
@@ -225,6 +233,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             (self.summary_label, "  ·  ".join(
                 f"{k} 999" for k in ("전체", "업데이트", "최신", "호환 없음", "미등록"))),
             (self.delete_btn, "모드 삭제 (999)"),
+            (self.deps_btn, "의존 모드 설치 (999)"),
             (self.update_btn, "선택 항목 업데이트 (999)"),
             (self.checked_version_label, "확인 버전: 88.88.88 (Alpha / Beta 포함)"),
             (self.theme_btn, max("라이트 모드", "다크 모드", key=len)),
@@ -291,6 +300,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self._save_settings()
         self._scan_prerelease = self.prerelease_check.isChecked()
         self._set_busy(True, "검사 시작…")
+        self.table.set_placeholder("모드를 확인하는 중…")
         worker = ScanWorker(self.folder, LOADER, self.gv_combo.currentData(),
                             self.releases, self._scan_prerelease)
         self._start(worker, progress=self._on_scan_progress,
@@ -306,18 +316,20 @@ class MainWindow(ThreadRunner, QMainWindow):
 
     def _on_scan_failed(self, msg: str):
         self._set_busy(False, "검사 실패")
+        self.table.set_placeholder(EMPTY_HINT)
         QMessageBox.critical(self, "오류", msg)
 
     def _on_scan_done(self, mods: list[LocalMod], game_version: str, projects: dict):
         self.mods = mods
         self.dep_index = DependencyIndex(mods, projects)
         self._checked_gv = game_version
+        self.table.set_placeholder("이 폴더에 .jar 파일이 없습니다." if not mods else EMPTY_HINT)
         self.table.set_mods(mods, self.dep_index)
         self._update_summary()
         self._set_busy(False)
 
         suffix = " (Alpha / Beta 포함)" if game_version and self._scan_prerelease else ""
-        self.checked_version_label.setText(f"확인 버전: {game_version or '-'}{suffix}")
+        self.checked_version_label.setText(f"확인 버전: {game_version or '—'}{suffix}")
         if not mods:
             self.status_label.setText("이 폴더에 .jar 파일이 없습니다.")
             return
@@ -344,9 +356,7 @@ class MainWindow(ThreadRunner, QMainWindow):
                     file_progress=self.progress.set_bytes, done=self._on_update_done)
 
     def _confirm_update(self, mods: list[LocalMod]) -> bool:
-        lines = bullet_list([f"{m.title}  {m.current_version} → {m.latest_version}" for m in mods])
-        text = f"{len(mods)}개 모드를 업데이트할까요?\n\n{lines}\n\n게임이 실행 중이면 먼저 종료하세요."
-        return QMessageBox.question(self, "업데이트", text) == QMessageBox.Yes
+        return UpdateDialog(self, mods, self.backup_check.isChecked()).exec() == QDialog.Accepted
 
     def _on_update_progress(self, i: int, n: int, title: str):
         self.progress.set_item(i)
@@ -354,8 +364,8 @@ class MainWindow(ThreadRunner, QMainWindow):
 
     def _on_update_done(self, ok: int, errors: list):
         self._set_busy(False, f"업데이트 완료: 성공 {ok}, 실패 {len(errors)}")
-        show_result(self, "업데이트 결과",
-                    f"{ok}개 모드를 업데이트했습니다." + self._backup_note(self._backup_dir, ok), errors)
+        show_result(self, "업데이트 결과", f"{ok}개 모드를 업데이트했습니다.", errors,
+                    self._backup_dir if ok else None)
         self._scan()  # 결과 반영
 
     # ================================================================ 추가 / 삭제
@@ -364,14 +374,27 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.delete_btn.setText(f"모드 삭제 ({n})" if n > 1 else "모드 삭제")
         self.delete_btn.setEnabled(n > 0 and not self._busy)
 
-    def _open_add_dialog(self):
+    def _update_deps_button(self):
+        missing = self.dep_index.missing_dependencies(self.mods)
+        required = sum(d.kind == "required" for d in missing)
+        self.deps_btn.setText(f"의존 모드 설치 ({len(missing)})" if missing else "의존 모드 설치")
+        self.deps_btn.setEnabled(bool(missing) and not self._busy and bool(self._checked_gv))
+        if missing:
+            self.deps_btn.setToolTip(f"설치되지 않은 의존 모드: 필수 {required}개, 선택 {len(missing) - required}개")
+
+    def _open_add_dialog(self, preset=None):
+        """모드 추가 창. preset(미설치 의존 모드 목록)을 주면 검색 대신 그 목록으로 시작."""
         if self._busy or not self._checked_gv:
             return
         dialog = AddModDialog(self, self.folder, self._checked_gv, self._scan_prerelease,
-                              set(self.dep_index.installed), theme.THEMES[self.theme_name])
+                              set(self.dep_index.installed), theme.THEMES[self.theme_name], preset)
         dialog.exec()
         if dialog.installed_count:
             self._scan()  # 목록에 반영
+
+    def _open_deps_dialog(self, mods: list[LocalMod]):
+        if missing := self.dep_index.missing_dependencies(mods):
+            self._open_add_dialog(missing)
 
     def _delete_selected(self):
         mods = self.table.selected_mods()
@@ -390,12 +413,8 @@ class MainWindow(ThreadRunner, QMainWindow):
             except ModrinthError as e:
                 errors.append((m.title, str(e)))
         ok = len(targets) - len(errors)
-        show_result(self, "삭제 결과", f"{ok}개 모드를 삭제했습니다." + self._backup_note(backup_dir, ok), errors)
-        self._scan()
-
-    @staticmethod
-    def _backup_note(backup_dir: Path | None, ok: int) -> str:
-        return f"\n이전 파일은 여기에 백업했습니다:\n{backup_dir}" if backup_dir and ok else ""  # 목록에 반영
+        show_result(self, "삭제 결과", f"{ok}개 모드를 삭제했습니다.", errors, backup_dir if ok else None)
+        self._scan()  # 목록에 반영
 
     # ================================================================ 종료
     def closeEvent(self, event):

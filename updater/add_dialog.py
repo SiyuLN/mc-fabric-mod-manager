@@ -1,4 +1,7 @@
-"""모드 추가 창: Modrinth 검색 → 체크하면 의존 모드 트리 표시 → 함께 설치."""
+"""모드 추가 창: Modrinth 검색 → 체크하면 의존 모드 트리 표시 → 함께 설치.
+
+preset을 주면 검색 대신 미설치 의존 모드 목록으로 시작합니다(의존 모드 설치).
+"""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -13,6 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 from .config import LOADER
+from .dependencies import MissingDependency
+from .mods import primary_file
 from .resolver import PlanNode, Resolver
 from .ui_common import ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, rounded_icon, show_result
 from .workers import IconWorker, ResolveWorker, SearchWorker, install_worker
@@ -23,6 +28,7 @@ ROLE_SAVED = Qt.UserRole + 2  # 비활성 동안 빈 체크박스로 보여 줄 
 KIND_TEXT = {"required": "필수 의존 모드", "optional": "선택 의존 모드",
              "incompatible": "함께 쓰면 안 되는 모드"}
 PAGE_SIZE = 20
+IDLE_TEXT = "—"  # 체크하지 않아 아직 설치할 버전을 확인하지 않은 항목 (메인 테이블의 "값 없음"과 같은 기호)
 
 
 def format_count(n: int) -> str:
@@ -37,9 +43,11 @@ class AddModDialog(ThreadRunner, QDialog):
     COL_NAME, COL_INFO, COL_STATE = range(3)
 
     def __init__(self, parent, mods_folder: Path, game_version: str, include_prerelease: bool,
-                 installed_project_ids: set[str], colors: dict):
+                 installed_project_ids: set[str], colors: dict,
+                 preset: list[MissingDependency] | None = None):
         super().__init__(parent)
-        self.setWindowTitle("모드 추가")
+        self.preset = preset
+        self.setWindowTitle("의존 모드 설치" if preset is not None else "모드 추가")
         self.resize(860, 640)
         self.folder = mods_folder
         self.game_version = game_version
@@ -55,7 +63,11 @@ class AddModDialog(ThreadRunner, QDialog):
         self._busy = False
         self._updating = False  # 코드에서 체크를 바꿀 때 itemChanged 무시
         self._build_ui()
-        self._search()
+        if preset is not None:
+            self._show_preset(preset)
+            self._fit_preset_height(len(preset))
+        else:
+            self._search()
 
     # ================================================================ 화면
     def _build_ui(self):
@@ -63,7 +75,8 @@ class AddModDialog(ThreadRunner, QDialog):
         lay.setContentsMargins(20, 18, 20, 16)
         lay.setSpacing(12)
 
-        title = QLabel("Modrinth에서 모드 검색", objectName="dialogTitle")
+        title = QLabel("설치되지 않은 의존 모드" if self.preset is not None else "Modrinth에서 모드 검색",
+                       objectName="dialogTitle")
         basis = f"Fabric · {self.game_version} 기준" + (" · Alpha / Beta 포함" if self.include_prerelease else "")
         lay.addWidget(title)
         lay.addWidget(QLabel(basis, objectName="muted"))
@@ -77,9 +90,12 @@ class AddModDialog(ThreadRunner, QDialog):
         row.addWidget(self.query_edit, 1)
         row.addWidget(self.search_btn)
         lay.addLayout(row)
+        if self.preset is not None:  # 의존 모드 설치: 검색 없음
+            self.query_edit.hide()
+            self.search_btn.hide()
 
         t = self.tree = QTreeWidget()
-        t.setHeaderLabels(["모드", "정보", "상태 / 설치할 버전"])
+        t.setHeaderLabels(["모드", "사용하는 모드" if self.preset is not None else "설명", "상태 / 설치할 버전"])
         t.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         t.setUniformRowHeights(False)
         t.setAnimated(True)
@@ -89,14 +105,17 @@ class AddModDialog(ThreadRunner, QDialog):
         h.setSectionResizeMode(self.COL_NAME, QHeaderView.Interactive)
         h.setSectionResizeMode(self.COL_INFO, QHeaderView.Stretch)
         h.setSectionResizeMode(self.COL_STATE, QHeaderView.Interactive)
-        t.setColumnWidth(self.COL_NAME, 320)
-        t.setColumnWidth(self.COL_STATE, 220)
+        t.setColumnWidth(self.COL_NAME, 300)
+        t.setColumnWidth(self.COL_STATE, 180)
         t.itemChanged.connect(self._on_item_changed)
         lay.addWidget(t, 1)
 
         more_row = QHBoxLayout()
-        self.hint_label = QLabel("모드를 체크하면 필요한 의존 모드를 함께 보여 줍니다. "
-                                 "필수 의존 모드는 자동으로 체크됩니다.", objectName="muted")
+        self.hint_label = QLabel(
+            "필수 의존 모드는 빨강(체크된 상태), 선택 의존 모드는 주황(해제된 상태)으로 시작합니다."
+            if self.preset is not None else
+            "모드를 체크하면 필요한 의존 모드를 함께 보여 줍니다. 필수 의존 모드는 자동으로 체크됩니다.",
+            objectName="muted")
         self.more_btn = QPushButton("더 보기", objectName="small")
         self.more_btn.clicked.connect(lambda: self._search(more=True))
         self.more_btn.hide()
@@ -130,8 +149,9 @@ class AddModDialog(ThreadRunner, QDialog):
         for i in range(self.tree.topLevelItemCount()):
             yield self.tree.topLevelItem(i)
 
-    def _set_state(self, item: QTreeWidgetItem, text: str, color_key: str | None = None):
+    def _set_state(self, item: QTreeWidgetItem, text: str, color_key: str | None = None, tooltip: str = ""):
         item.setText(self.COL_STATE, text)
+        item.setToolTip(self.COL_STATE, tooltip)
         if color_key:
             item.setForeground(self.COL_STATE, QColor(self.colors[color_key]))
 
@@ -175,30 +195,95 @@ class AddModDialog(ThreadRunner, QDialog):
         item = QTreeWidgetItem()
         item.setData(self.COL_NAME, ROLE_PID, pid)
         item.setText(self.COL_NAME, hit["title"])
-        item.setText(self.COL_INFO, f"{hit.get('author', '')} · 다운로드 {format_count(hit.get('downloads', 0))}"
-                                    f" · {hit.get('description', '')}")
+        # 이름이 잘려도 볼 수 있게: 이름 + 작성자 + 다운로드 수
+        item.setToolTip(self.COL_NAME, f"{hit['title']}\n작성자: {hit.get('author', '—')}\n"
+                                       f"다운로드: {format_count(hit.get('downloads', 0))}")
+        item.setText(self.COL_INFO, hit.get("description", ""))
         item.setToolTip(self.COL_INFO, hit.get("description", ""))
         if pid in self._icons:
             item.setIcon(self.COL_NAME, self._icons[pid])
         if pid in self.installed:
-            item.setFlags(Qt.ItemIsEnabled)
+            # 회색 빈 체크박스 (= 설치 대상 아님): 체크박스 자리를 유지해 다른 줄과 정렬을 맞춤
+            item.setFlags(Qt.ItemIsUserCheckable)
+            item.setCheckState(self.COL_NAME, Qt.Unchecked)
             self._set_state(item, "설치됨", "muted")
         else:
             item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
             item.setCheckState(self.COL_NAME, Qt.Unchecked)
+            self._set_idle(item)
         return item
+
+    # ================================================================ 의존 모드 설치 (preset)
+    def _fit_preset_height(self, n: int, spare: int = 3, min_h: int = 380, max_h: int = 640):
+        """항목 수에 맞춰 창 높이를 줄입니다. 펼쳐질 하위 의존 모드를 위해 몇 줄 여유를 둡니다."""
+        self.layout().activate()
+        t = self.tree
+        row_h = max(t.sizeHintForRow(0), ICON_SIZE + 12)
+        need = t.header().sizeHint().height() + 2 * t.frameWidth() + row_h * (n + spare)
+        self.resize(self.width(), max(min_h, min(max_h, self.height() - t.height() + need)))
+
+    def _show_preset(self, deps: list[MissingDependency]):
+        with self._quiet():
+            for dep in deps:
+                self.tree.addTopLevelItem(self._preset_item(dep))
+        self.status_label.setText(
+            f"설치되지 않은 의존 모드 {len(deps)}개" if deps else "설치되지 않은 의존 모드가 없습니다.")
+        for item in self._top_items():  # 체크된(필수) 것은 바로 설치할 버전 확인 시작
+            if item.checkState(self.COL_NAME) == Qt.Checked:
+                self._on_top_checked(item)
+        self._update_install_button()
+        urls = {d.project_id: d.project["icon_url"] for d in deps
+                if d.project and d.project.get("icon_url")}
+        if urls:
+            self._start(IconWorker(urls), icon_ready=self._on_icon)
+
+    def _preset_item(self, dep: MissingDependency) -> QTreeWidgetItem:
+        item = QTreeWidgetItem()
+        item.setData(self.COL_NAME, ROLE_PID, dep.project_id)
+        item.setText(self.COL_NAME, dep.title)
+        item.setToolTip(self.COL_NAME, dep.title)
+        # 필수 / 선택은 글자색으로 구분 (필수 빨강, 선택 주황), 사용처가 여러 개면 '외 n개'
+        users = dep.users[0] + (f" 외 {len(dep.users) - 1}개" if len(dep.users) > 1 else "")
+        item.setText(self.COL_INFO, users)
+        item.setToolTip(self.COL_INFO, self._users_tooltip(dep))
+        item.setForeground(self.COL_INFO, QColor(self.colors["warn" if dep.kind == "required" else "notice"]))
+        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+        item.setCheckState(self.COL_NAME, Qt.Checked if dep.kind == "required" else Qt.Unchecked)
+        self._set_idle(item)
+        return item
+
+    @staticmethod
+    def _users_tooltip(dep: MissingDependency) -> str:
+        """필수로 쓰는 모드와 선택으로 쓰는 모드를 나누어 표시."""
+        parts = []
+        for label, names in (("필수로", dep.required_by), ("선택으로", dep.optional_by)):
+            if names:
+                parts.append(f"이 모드를 {label} 사용하는 모드\n" + "\n".join(f"• {n}" for n in names))
+        return "\n\n".join(parts)
+
+    def _set_idle(self, item: QTreeWidgetItem):
+        """체크 해제된(아직 설치할 버전을 확인하지 않은) 최상위 항목의 상태 칸."""
+        self._set_state(item, IDLE_TEXT, "muted")
+
+    def _set_version(self, item: QTreeWidgetItem, version: dict):
+        """설치할 버전 표시 + 마우스를 올리면 받을 파일 이름."""
+        file = primary_file(version)
+        self._set_state(item, version["version_number"], "text", file["filename"] if file else "")
 
     def _on_icon(self, project_id: str, data: bytes):
         if not (icon := rounded_icon(data)):
             return
         self._icons[project_id] = icon
-        for item in self._top_items():
-            if item.data(self.COL_NAME, ROLE_PID) == project_id:
-                item.setIcon(self.COL_NAME, icon)
+        with self._quiet():  # 아이콘을 넣는 것도 itemChanged를 일으키므로 체크 처리와 구분
+            for item in self._top_items():
+                if item.data(self.COL_NAME, ROLE_PID) == project_id:
+                    item.setIcon(self.COL_NAME, icon)
 
     # ================================================================ 체크 → 의존 모드
     def _on_item_changed(self, item: QTreeWidgetItem, column: int):
-        if self._updating or column != self.COL_NAME:
+        flags = item.flags()
+        if (self._updating or column != self.COL_NAME
+                or not (flags & Qt.ItemIsUserCheckable and flags & Qt.ItemIsEnabled)):  # 체크할 수 있는 항목만
             return
         if item.parent() is None:
             self._on_top_checked(item)
@@ -211,8 +296,7 @@ class AddModDialog(ThreadRunner, QDialog):
         pid = item.data(self.COL_NAME, ROLE_PID)
         if item.checkState(self.COL_NAME) != Qt.Checked:
             item.takeChildren()
-            if pid in self._resolved:
-                self._set_state(item, "")
+            self._set_idle(item)
             return
         if pid in self._resolved:
             self._show_plan(item, self._resolved[pid])
@@ -241,6 +325,8 @@ class AddModDialog(ThreadRunner, QDialog):
         item = self._top_item(project_id)
         if item and item.checkState(self.COL_NAME) == Qt.Checked:
             self._show_plan(item, node)
+        elif item:  # 확인하는 동안 체크를 풀었으면 '버전 확인 중…'을 지움
+            self._set_idle(item)
         self._update_install_button()
 
     def _show_plan(self, item: QTreeWidgetItem, node: PlanNode):
@@ -255,7 +341,7 @@ class AddModDialog(ThreadRunner, QDialog):
             item.setFlags(Qt.ItemIsEnabled)
             self._set_state(item, f"{self.game_version}용 버전 없음", "warn")
         else:
-            self._set_state(item, node.version["version_number"], "text")
+            self._set_version(item, node.version)
             self._add_children(item, node)
             item.setExpanded(True)
             self._sync_children(item, True)
@@ -265,6 +351,7 @@ class AddModDialog(ThreadRunner, QDialog):
             it = QTreeWidgetItem(parent)
             it.setData(self.COL_NAME, ROLE_NODE, child)
             it.setText(self.COL_NAME, child.title)
+            it.setToolTip(self.COL_NAME, child.title)
             it.setText(self.COL_INFO, KIND_TEXT[child.kind])
             it.setForeground(self.COL_INFO, QColor(self.colors["warn" if child.kind == "incompatible" else "muted"]))
             if child.kind == "incompatible":
@@ -279,7 +366,7 @@ class AddModDialog(ThreadRunner, QDialog):
             else:
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 it.setCheckState(self.COL_NAME, Qt.Checked if child.kind == "required" else Qt.Unchecked)
-                self._set_state(it, child.version["version_number"], "text")
+                self._set_version(it, child.version)
             self._add_children(it, child)
             it.setExpanded(True)
 

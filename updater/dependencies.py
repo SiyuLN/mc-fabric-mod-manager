@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import modrinth_api as api
@@ -57,10 +58,31 @@ def resolve_dependencies(mods: list[LocalMod]) -> None:
         m.dependencies = [d for d in deps if d.project_id != FABRIC_API]
 
 
+@dataclass
+class MissingDependency:
+    """설치되지 않은 의존 모드 하나 (여러 모드가 함께 필요로 하면 합쳐서)."""
+    project_id: str
+    title: str
+    required_by: list[str] = field(default_factory=list)  # 이 모드를 필수로 쓰는 설치된 모드 이름
+    optional_by: list[str] = field(default_factory=list)  # 이 모드를 선택으로 쓰는 설치된 모드 이름
+    project: dict | None = None                           # Modrinth 프로젝트 정보 (아이콘 등, 없을 수 있음)
+
+    @property
+    def kind(self) -> str:
+        """하나라도 필수로 쓰면 "required" (누군가에게는 꼭 필요하므로)."""
+        return "required" if self.required_by else "optional"
+
+    @property
+    def users(self) -> list[str]:
+        """필수로 쓰는 모드 먼저."""
+        return [*self.required_by, *self.optional_by]
+
+
 class DependencyIndex:
     """설치된 모드들의 의존 관계 조회."""
 
     def __init__(self, mods: list[LocalMod], projects: dict[str, dict]):
+        self._projects = projects
         self._titles = {pid: p.get("title", pid) for pid, p in projects.items()}
         self.installed: dict[str, LocalMod] = {}
         for m in mods:
@@ -94,6 +116,20 @@ class DependencyIndex:
 
     def missing_optional(self, mod: LocalMod) -> list[str]:
         return self.missing(mod, "optional")
+
+    def missing_dependencies(self, mods: list[LocalMod]) -> list[MissingDependency]:
+        """mods가 필요로 하는데 설치되지 않은 의존 모드들. 필수 먼저, 그다음 이름순."""
+        found: dict[str, MissingDependency] = {}
+        for m in mods:
+            for d in self.needs(m):
+                if self.is_installed(d.project_id):
+                    continue
+                dep = found.setdefault(d.project_id, MissingDependency(
+                    d.project_id, self.title(d.project_id), project=self._projects.get(d.project_id)))
+                names = dep.required_by if d.kind == "required" else dep.optional_by
+                if m.title not in names:
+                    names.append(m.title)
+        return sorted(found.values(), key=lambda x: (x.kind != "required", x.title.lower()))
 
     def conflicts(self, mod: LocalMod) -> list[str]:
         """함께 쓰면 안 되는데 설치되어 있는 모드."""

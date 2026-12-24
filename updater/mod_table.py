@@ -4,7 +4,7 @@ from __future__ import annotations
 from html import escape
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
 )
@@ -57,24 +57,39 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
     return "<p style='white-space:pre'>" + "<br>".join(lines) + "</p>"
 
 
+EMPTY_HINT = "‘업데이트 확인’을 누르면 폴더의 모드가 여기에 표시됩니다."
+NO_OUTDATED_HINT = "업데이트할 모드가 없습니다."
+
+
 class _HighlightDelegate(QStyledItemDelegate):
     """스타일시트가 칸 배경색(BackgroundRole)을 무시하므로 직접 칠합니다.
-    체크박스 칸은 선택할 수 없는 항목이라, 행이 선택되면 선택 배경도 직접 입힙니다."""
+    선택된 행도 선택 배경을 직접 칠하고 '선택' 상태를 뺀 채 그려서, 글자색(의존 관계·상태 색)이 그대로 남습니다.
+    (체크박스 칸은 선택할 수 없는 항목이라 이름 칸의 선택 여부를 봅니다.)"""
 
     def paint(self, painter, option, index):
         table = self.parent()
-        if index.column() == ModTable.COL_CHECK and table._colors:
-            sel = table.selectionModel()
-            if sel and sel.isSelected(index.siblingAtColumn(ModTable.COL_NAME)):
-                painter.fillRect(option.rect, QColor(table._colors["sel_bg"]))
-                opt = QStyleOptionViewItem(option)
-                opt.state &= ~QStyle.State_Selected
+        sel = table.selectionModel()
+        if table._colors and sel and sel.isSelected(index.siblingAtColumn(ModTable.COL_NAME)):
+            painter.fillRect(option.rect, QColor(table._colors["sel_bg"]))
+            opt = QStyleOptionViewItem(option)
+            opt.state &= ~QStyle.State_Selected
+            self._selected = True
+            try:
                 super().paint(painter, opt, index)
-                return
+            finally:
+                self._selected = False
+            return
         brush = index.data(Qt.BackgroundRole)
-        if brush is not None and not (option.state & QStyle.State_Selected):
+        if brush is not None:
             painter.fillRect(option.rect, brush)
         super().paint(painter, option, index)
+
+    _selected = False
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if self._selected:  # 관련 모드 배경색이 선택 배경을 덮지 않게
+            option.backgroundBrush = QBrush()
 
 
 class ModTable(QTableWidget):
@@ -84,6 +99,7 @@ class ModTable(QTableWidget):
     selection_changed = Signal()       # 업데이트 체크 상태가 바뀜
     rows_selected = Signal(int)        # 선택(하이라이트)된 행 수
     delete_requested = Signal()        # Delete 키 / 우클릭 → 삭제
+    install_deps_requested = Signal()  # 우클릭 → 선택한 모드의 미설치 의존 모드 설치
     highlight_changed = Signal(bool)   # 관련 모드 색 표시 중인지
 
     def __init__(self, parent=None):
@@ -94,6 +110,7 @@ class ModTable(QTableWidget):
         self._rows_by_project: dict[str, list[int]] = {}
         self._colors: dict | None = None
         self._outdated_only = False
+        self._placeholder = EMPTY_HINT
         self._setup()
         self.itemChanged.connect(lambda _item: self.selection_changed.emit())
         self.itemSelectionChanged.connect(self._on_row_selection)
@@ -125,6 +142,24 @@ class ModTable(QTableWidget):
             self.setColumnWidth(col, width)
 
     # ---------- 데이터 ----------
+    def set_placeholder(self, text: str) -> None:
+        """표가 비어 있을 때 가운데에 보일 안내 문구."""
+        self._placeholder = text
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if any(not self.isRowHidden(r) for r in range(self.rowCount())):
+            return
+        text = NO_OUTDATED_HINT if self.rowCount() and self._outdated_only else self._placeholder
+        if not text:
+            return
+        painter = QPainter(self.viewport())
+        if self._colors:
+            painter.setPen(QColor(self._colors["muted"]))
+        painter.drawText(self.viewport().rect(), Qt.AlignCenter, text)
+        painter.end()
+
     def set_mods(self, mods: list[LocalMod], index: DependencyIndex) -> None:
         self._mods = mods
         self._index = index
@@ -350,5 +385,7 @@ class ModTable(QTableWidget):
         if len(mods) == 1 and mods[0].project:
             menu.addAction("Modrinth 페이지 열기",
                            lambda: QDesktopServices.openUrl(QUrl(project_page_url(mods[0].project))))
+        if self._index and (missing := self._index.missing_dependencies(mods)):
+            menu.addAction(f"미설치 의존 모드 설치… ({len(missing)})", self.install_deps_requested.emit)
         menu.addAction(f"삭제 ({len(mods)}개)" if len(mods) > 1 else "삭제", self.delete_requested.emit)
         menu.exec(self.viewport().mapToGlobal(pos))

@@ -1,8 +1,10 @@
 """여러 창에서 함께 쓰는 Qt 도우미: 작업 스레드 실행, 진행 막대, 결과 메시지, 아이콘."""
 from __future__ import annotations
 
-from PySide6.QtCore import QThread, Qt
-from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
+from pathlib import Path
+
+from PySide6.QtCore import QThread, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QMessageBox, QProgressBar, QWidget
 
 ICON_SIZE = 28
@@ -74,13 +76,21 @@ def bullet_list(lines: list[str], limit: int = LIST_LIMIT) -> str:
     return "\n".join(out)
 
 
-def show_result(parent: QWidget, title: str, message: str, errors: list[tuple[str, str]]) -> None:
-    """작업 결과 알림. 실패가 있으면 경고 창에 목록을 덧붙입니다."""
+def show_result(parent: QWidget, title: str, message: str, errors: list[tuple[str, str]],
+                backup_dir: Path | None = None) -> None:
+    """작업 결과 알림. 실패가 있으면 경고 창에 목록을 덧붙이고, 백업했으면 '백업 폴더 열기' 버튼을 넣습니다."""
+    if backup_dir:
+        message += f"\n\n이전 파일은 mods 폴더 안 백업 폴더에 보관했습니다.\n{backup_dir.name}"
     if errors:
         message += "\n\n실패:\n" + "\n".join(f"• {name}: {err}" for name, err in errors)
-        QMessageBox.warning(parent, title, message)
-    else:
-        QMessageBox.information(parent, title, message)
+    box = QMessageBox(QMessageBox.Warning if errors else QMessageBox.Information, title, message,
+                      QMessageBox.Ok, parent)
+    box.setEscapeButton(QMessageBox.Ok)  # 버튼이 둘이면 X / Esc로 닫히지 않으므로 '확인'을 닫기 버튼으로 지정
+    open_btn = box.addButton("백업 폴더 열기", QMessageBox.ActionRole) if backup_dir and backup_dir.is_dir() else None
+    box.setToolTip(str(backup_dir) if backup_dir else "")
+    box.exec()
+    if open_btn is not None and box.clickedButton() is open_btn:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(backup_dir)))
 
 
 def rounded_icon(data: bytes, size: int = ICON_SIZE, radius: int = 7) -> QIcon | None:

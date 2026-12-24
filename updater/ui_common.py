@@ -83,14 +83,22 @@ def show_result(parent: QWidget, title: str, message: str, errors: list[tuple[st
         message += f"\n\n이전 파일은 mods 폴더 안 백업 폴더에 보관했습니다.\n{backup_dir.name}"
     if errors:
         message += "\n\n실패:\n" + "\n".join(f"• {name}: {err}" for name, err in errors)
-    box = QMessageBox(QMessageBox.Warning if errors else QMessageBox.Information, title, message,
+    has_backup = backup_dir is not None and backup_dir.is_dir()
+    show_with_folder(parent, title, message, backup_dir if has_backup else None, "백업 폴더 열기", bool(errors))
+
+
+def show_with_folder(parent: QWidget, title: str, message: str, folder: Path | None,
+                     button: str, warning: bool = False) -> None:
+    """알림 창. folder가 있으면 그 폴더를 여는 버튼을 함께 보여 줍니다."""
+    box = QMessageBox(QMessageBox.Warning if warning else QMessageBox.Information, title, message,
                       QMessageBox.Ok, parent)
+    box.setTextFormat(Qt.PlainText)
     box.setEscapeButton(QMessageBox.Ok)  # 버튼이 둘이면 X / Esc로 닫히지 않으므로 '확인'을 닫기 버튼으로 지정
-    open_btn = box.addButton("백업 폴더 열기", QMessageBox.ActionRole) if backup_dir and backup_dir.is_dir() else None
-    box.setToolTip(str(backup_dir) if backup_dir else "")
+    open_btn = box.addButton(button, QMessageBox.ActionRole) if folder else None
+    box.setToolTip(str(folder) if folder else "")
     box.exec()
     if open_btn is not None and box.clickedButton() is open_btn:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(backup_dir)))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
 def rounded_icon(data: bytes, size: int = ICON_SIZE, radius: int = 7) -> QIcon | None:

@@ -163,6 +163,17 @@ def search_projects(query: str, loader: str, game_version: str | None,
     return data.get("hits", []), data.get("total_hits", 0)
 
 
+def get_fabric_loader_version(game_version: str) -> str:
+    """게임 버전에 맞는 최신 Fabric 로더 버전 (Fabric 공식 API)."""
+    url = f"https://meta.fabricmc.net/v2/versions/loader/{urllib.parse.quote(game_version)}"
+    try:
+        entries = json.loads(fetch_bytes(url))
+        loaders = [e["loader"] for e in entries]  # 최신순
+        return next((x for x in loaders if x.get("stable")), loaders[0])["version"]
+    except (ModrinthError, ValueError, KeyError, IndexError) as e:
+        raise ModrinthError(f"{game_version}용 Fabric 로더 버전을 확인하지 못했습니다.") from e
+
+
 def project_page_url(project: dict) -> str:
     return f"https://modrinth.com/{project.get('project_type', 'mod')}/{project['slug']}"
 

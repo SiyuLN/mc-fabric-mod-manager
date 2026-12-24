@@ -11,9 +11,26 @@ from PySide6.QtCore import QThread, Signal
 from . import modrinth_api as api
 from . import mods as mod_ops
 from .dependencies import resolve_dependencies
+from .modpack import ImportItem, install_item
 from .modrinth_api import ByteProgress
 from .mods import LocalMod
 from .resolver import Resolver
+
+
+class TaskWorker(QThread):
+    """진행률이 없는 작업 하나."""
+    done = Signal(object)  # 작업의 반환값
+    failed = Signal(str)
+
+    def __init__(self, job: Callable[[], object]):
+        super().__init__()
+        self.job = job
+
+    def run(self):
+        try:
+            self.done.emit(self.job())
+        except Exception as e:
+            self.failed.emit(str(e))
 
 
 class TagsWorker(QThread):
@@ -124,6 +141,12 @@ def install_worker(items: list[tuple[str, dict]], folder: Path) -> BatchWorker:
     """새 모드들을 차례로 설치. items = [(이름, Version)]"""
     return BatchWorker([(title, partial(mod_ops.install_version, version, folder))
                         for title, version in items])
+
+
+def import_worker(items: list[ImportItem], pack_path: Path, folder: Path,
+                  backup_dir: Path | None) -> BatchWorker:
+    """목록 파일의 모드를 차례로 설치 / 교체."""
+    return BatchWorker([(i.title, partial(install_item, i, pack_path, folder, backup_dir)) for i in items])
 
 
 class SearchWorker(QThread):

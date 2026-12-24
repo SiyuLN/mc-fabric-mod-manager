@@ -1,10 +1,12 @@
 """메인 창: 화면 구성과 작업 흐름(버전 목록 → 업데이트 확인 → 업데이트)."""
 from __future__ import annotations
 
+import re
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -17,14 +19,17 @@ from .config import APP_SUBTITLE, APP_TITLE, LOADER, new_backup_dir
 from .delete_dialog import DeleteDialog
 from .dependencies import DependencyIndex
 from .mod_table import EMPTY_HINT, ModTable
+from .modpack import ImportPlan, export_pack, plan_import
 from .modrinth_api import ModrinthError
 from .mods import LocalMod, Status, remove_mod
+from .pack_dialogs import ExportDialog, ImportDialog
 from .settings import AppSettings
-from .ui_common import BatchProgressBar, ThreadRunner, show_result
+from .ui_common import BatchProgressBar, ThreadRunner, show_result, show_with_folder
 from .update_dialog import UpdateDialog
-from .workers import IconWorker, ScanWorker, TagsWorker, update_worker
+from .workers import IconWorker, ScanWorker, TagsWorker, TaskWorker, import_worker, update_worker
 
 WINDOW_SIZE = (1100, 680)
+PACK_FILTER = "모드 목록 (*.mrpack)"
 
 
 class MainWindow(ThreadRunner, QMainWindow):
@@ -41,6 +46,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self._busy = False
         self._scan_prerelease = False
         self._backup_dir: Path | None = None
+        self._exported_count = 0
+        self._import_gv = ""  # 가져온 목록 파일의 게임 버전
 
         self._build_ui()
         self.folder_edit.setText(str(self.settings.folder))
@@ -141,6 +148,15 @@ class MainWindow(ThreadRunner, QMainWindow):
                                     toolTip="목록의 모드들이 필요로 하는데 설치되지 않은 의존 모드를 설치합니다.\n"
                                             "모드를 우클릭하면 그 모드의 의존 모드만 설치할 수 있습니다.")
         self.deps_btn.clicked.connect(lambda: self._open_deps_dialog(self.mods))
+        self.import_btn = QPushButton("목록 가져오기", objectName="small",
+                                      toolTip="다른 사람에게 받은 모드 목록 파일(.mrpack)을 열어\n"
+                                              "같은 버전의 모드를 지금 모드 폴더에 설치합니다.")
+        self.import_btn.clicked.connect(self._import_pack)
+        self.export_btn = QPushButton("목록 내보내기", objectName="small", enabled=False,
+                                      toolTip="지금 목록의 모드와 버전을 작은 파일(.mrpack)로 저장합니다.\n"
+                                              "다른 사람에게 주거나 백업으로 쓸 수 있습니다.\n"
+                                              "‘업데이트 확인’ 후 사용할 수 있습니다.")
+        self.export_btn.clicked.connect(self._export_pack)
         self.legend_label = QLabel(objectName="muted", toolTip="목록에서 모드 하나를 선택하면 관련 모드에 색이 표시됩니다.")
         self.only_outdated = QCheckBox("업데이트 가능한 모드만")
         self.only_outdated.toggled.connect(lambda on: self.table.set_outdated_only(on))
@@ -155,6 +171,9 @@ class MainWindow(ThreadRunner, QMainWindow):
         tools.addWidget(self.add_btn)
         tools.addWidget(self.delete_btn)
         tools.addWidget(self.deps_btn)
+        tools.addSpacing(8)
+        tools.addWidget(self.import_btn)
+        tools.addWidget(self.export_btn)
         tools.addSpacing(8)
         tools.addStretch(1)
         tools.addWidget(self.only_outdated)
@@ -206,6 +225,8 @@ class MainWindow(ThreadRunner, QMainWindow):
                   self.select_all_btn, self.select_none_btn, self.backup_check, self.table):
             w.setEnabled(not busy)
         self.add_btn.setEnabled(not busy and bool(self._checked_gv))
+        self.import_btn.setEnabled(not busy)
+        self.export_btn.setEnabled(not busy and bool(self.mods))
         self._update_deps_button()
         self._update_delete_button()
         self.progress.setVisible(busy)
@@ -415,6 +436,76 @@ class MainWindow(ThreadRunner, QMainWindow):
         ok = len(targets) - len(errors)
         show_result(self, "삭제 결과", f"{ok}개 모드를 삭제했습니다.", errors, backup_dir if ok else None)
         self._scan()  # 목록에 반영
+
+    # ================================================================ 모드 목록 파일 (.mrpack)
+    def _export_pack(self):
+        if self._busy or not self.mods:
+            return
+        dialog = ExportDialog(self, self.mods, self._checked_gv, self.releases)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        filename = re.sub(r'[<>:"/\\|?*]', "_", dialog.name) + ".mrpack"
+        path, _ = QFileDialog.getSaveFileName(self, "목록 내보내기", str(Path(documents) / filename), PACK_FILTER)
+        if not path:
+            return
+        self._exported_count = dialog.exported_count
+        self._set_busy(True, "모드 목록 저장 중…")
+        self._start(TaskWorker(partial(export_pack, Path(path), dialog.name, dialog.game_version,
+                                       self.mods, dialog.include_unregistered)),
+                    done=self._on_export_done, failed=self._on_pack_failed)
+
+    def _on_export_done(self, path: Path):
+        self._set_busy(False, f"목록 내보내기 완료 · {path.name}")
+        show_with_folder(self, "목록 내보내기", f"{self._exported_count}개 모드의 목록을 저장했습니다.\n\n{path.name}",
+                         path.parent, "폴더 열기")
+
+    def _on_pack_failed(self, msg: str):
+        self._set_busy(False, "모드 목록 작업 실패")
+        QMessageBox.critical(self, "오류", msg)
+
+    def _import_pack(self):
+        if self._busy:
+            return
+        if not self.folder.parent.is_dir():  # mods 폴더 자체는 없으면 설치할 때 만듦
+            QMessageBox.warning(self, "폴더 없음", f"폴더를 찾을 수 없습니다:\n{self.folder}")
+            return
+        documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        path, _ = QFileDialog.getOpenFileName(self, "목록 가져오기", documents, PACK_FILTER)
+        if not path:
+            return
+        self._set_busy(True, "모드 목록을 확인하는 중…")
+        self._start(TaskWorker(partial(plan_import, Path(path), self.folder)),
+                    done=self._on_import_planned, failed=self._on_pack_failed)
+
+    def _on_import_planned(self, plan: ImportPlan):
+        self._set_busy(False, "모드 목록 확인 완료")
+        if not plan.items:
+            QMessageBox.information(self, "목록 가져오기", "이 파일에는 설치할 모드가 없습니다.")
+            return
+        backup = self.backup_check.isChecked()
+        dialog = ImportDialog(self, plan, backup, theme.THEMES[self.theme_name])
+        if dialog.exec() != QDialog.Accepted:
+            return
+        items = dialog.chosen()
+        self._save_settings()
+        self._import_gv = plan.pack.game_version
+        self._backup_dir = new_backup_dir(self.folder) if backup else None
+        self._set_busy(True, "모드 설치 시작…")
+        self.progress.start_batch(len(items))
+        self._start(import_worker(items, plan.pack.path, self.folder, self._backup_dir),
+                    progress=self._on_update_progress, file_progress=self.progress.set_bytes,
+                    done=self._on_import_done)
+
+    def _on_import_done(self, ok: int, errors: list):
+        self._set_busy(False, f"목록 가져오기 완료: 성공 {ok}, 실패 {len(errors)}")
+        replaced = self._backup_dir is not None and self._backup_dir.is_dir()
+        show_result(self, "목록 가져오기", f"{ok}개 모드를 설치했습니다.", errors,
+                    self._backup_dir if replaced else None)
+        if (i := self.gv_combo.findData(self._import_gv)) >= 0:  # 가져온 목록의 게임 버전으로 확인
+            self.gv_combo.setCurrentIndex(i)
+        if self.folder.is_dir():
+            self._scan()
 
     # ================================================================ 종료
     def closeEvent(self, event):

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import shutil
+import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ class Status(Enum):
     INCOMPATIBLE = auto()  # Modrinth에 있지만 선택한 게임 버전용 파일 없음
     UP_TO_DATE = auto()    # 최신
     UNKNOWN = auto()       # Modrinth 미등록
+    DUPLICATE = auto()     # 같은 모드가 폴더에 여러 개 있음 (정리하기 전에는 업데이트하지 않음)
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,8 @@ class LocalMod:
     project: dict | None = None
     dependencies: list[Dependency] = field(default_factory=list)  # 설치된 버전의 의존 모드
     lower_game: bool = False      # 선택한 게임 버전이 설치된 파일이 지원하는 버전보다 낮은지
+    mod_id: str | None = None     # .jar 안 fabric.mod.json의 id
+    copies: list[LocalMod] = field(default_factory=list, repr=False, compare=False)  # 같은 모드의 다른 파일들
 
     @property
     def project_id(self) -> str | None:
@@ -78,6 +82,8 @@ class LocalMod:
 
     @property
     def status(self) -> Status:
+        if self.copies:
+            return Status.DUPLICATE
         if not self.current:
             return Status.UNKNOWN
         if not self.latest:
@@ -107,8 +113,29 @@ def scan_folder(folder: Path, progress: ScanProgress | None = None) -> list[Loca
     for i, path in enumerate(jars):
         if progress:
             progress(i, len(jars), path.name)
-        mods.append(LocalMod(path=path, sha1=sha1_of(path)))
+        mods.append(LocalMod(path=path, sha1=sha1_of(path), mod_id=read_mod_id(path)))
+    _mark_copies(mods)
     return mods
+
+
+def read_mod_id(path: Path) -> str | None:
+    """Fabric이 모드를 구분하는 id. 읽을 수 없으면 None."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            # 설명에 줄바꿈이 그대로 들어간 파일도 있어 strict=False
+            mod_id = json.loads(z.read("fabric.mod.json").decode("utf-8-sig"), strict=False)["id"]
+        return mod_id if isinstance(mod_id, str) else None
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError, TypeError, RuntimeError, NotImplementedError):
+        return None
+
+
+def _mark_copies(mods: list[LocalMod]) -> None:
+    groups: dict[str, list[LocalMod]] = {}
+    for m in mods:
+        if m.mod_id:
+            groups.setdefault(m.mod_id, []).append(m)
+    for m in mods:
+        m.copies = [other for other in groups.get(m.mod_id or "", []) if other is not m]
 
 
 def identify(mods: list[LocalMod]) -> None:

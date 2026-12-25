@@ -21,14 +21,22 @@ STATUS_LABEL = {
     Status.UP_TO_DATE: "✓  최신",
     Status.INCOMPATIBLE: "호환 버전 없음",
     Status.UNKNOWN: "Modrinth 미등록",
+    Status.DUPLICATE: "⚠  중복",
 }
-STATUS_ORDER = {Status.OUTDATED: 0, Status.CHANGE: 1, Status.INCOMPATIBLE: 2, Status.UP_TO_DATE: 3, Status.UNKNOWN: 4}
+STATUS_ORDER = {s: i for i, s in enumerate((Status.DUPLICATE, Status.OUTDATED, Status.CHANGE, Status.INCOMPATIBLE,
+                                            Status.UP_TO_DATE, Status.UNKNOWN))}
 CHANGE_TIP = "설치된 모드보다 낮은 게임 버전을 선택했습니다.\n선택한 게임 버전용으로 바꾸려면 직접 체크하세요."
 KIND_LABEL = {"required": "필수", "optional": "선택"}
 
 
 # 의존 관계 칸의 상태 → 글자색 (테마 색 이름)
 DEPS_OK, DEPS_NOTICE, DEPS_WARN = "muted", "notice", "warn"
+
+
+def duplicate_tooltip(mod: LocalMod) -> str:
+    files = "\n".join(f"• {m.path.name}" for m in sorted([mod, *mod.copies], key=lambda m: m.path.name.lower()))
+    return (f"같은 모드가 {len(mod.copies) + 1}개 있습니다.\n{files}\n\n"
+            "하나만 남기고 삭제하세요. 정리한 뒤에 업데이트할 수 있습니다.")
 
 
 def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | None = None) -> str:
@@ -171,7 +179,7 @@ class ModTable(LinkMixin, QTableWidget):
         self._mods = mods
         self._index = index
         self._rows_by_project.clear()
-        ordered = sorted(mods, key=lambda m: (STATUS_ORDER[m.status], m.title.lower()))
+        ordered = sorted(mods, key=lambda m: (STATUS_ORDER[m.status], m.title.lower(), m.path.name.lower()))
         self.blockSignals(True)
         self.clearSelection()
         self._set_hover(QModelIndex())
@@ -220,6 +228,8 @@ class ModTable(LinkMixin, QTableWidget):
         status = QTableWidgetItem(STATUS_LABEL[mod.status])
         if mod.status is Status.CHANGE:
             status.setToolTip(CHANGE_TIP)
+        elif mod.status is Status.DUPLICATE:
+            status.setToolTip(duplicate_tooltip(mod))
         self.setItem(row, self.COL_STATUS, status)
 
     def _deps_item(self, mod: LocalMod) -> QTableWidgetItem:

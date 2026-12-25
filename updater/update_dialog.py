@@ -27,7 +27,9 @@ class UpdateDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 16)
         lay.setSpacing(10)
-        lay.addWidget(QLabel(f"{len(mods)}개 모드를 업데이트합니다.", objectName="dialogTitle"))
+        lower = sum(m.status is Status.CHANGE for m in mods)
+        action = "모드의 버전을 변경합니다." if lower == len(mods) else "모드를 업데이트합니다."
+        lay.addWidget(QLabel(f"{len(mods)}개 {action}", objectName="dialogTitle"))
 
         table = _UpdateTable(rootIsDecorated=False, focusPolicy=Qt.NoFocus,
                              selectionMode=QTreeWidget.NoSelection, uniformRowHeights=True)
@@ -54,7 +56,7 @@ class UpdateDialog(QDialog):
                              + 2 * table.frameWidth() + 2)
         lay.addWidget(table)
 
-        if lower := sum(m.status is Status.CHANGE for m in mods):
+        if lower:
             box = QFrame(objectName="warnBox")
             box_lay = QVBoxLayout(box)
             box_lay.setContentsMargins(12, 10, 12, 10)

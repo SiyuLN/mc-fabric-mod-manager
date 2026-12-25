@@ -29,7 +29,7 @@ THEMES: dict[str, dict] = {
         "dep_bg": "#1f3350", "user_bg": "#35284d", "dep_mark": "#5b9cf5", "user_mark": "#a57cf0",
         "danger": "#e5484d", "danger_hover": "#f06368",
         "status": {Status.OUTDATED: "#f5a524", Status.CHANGE: "#b8bdc6", Status.UP_TO_DATE: ACCENT,
-                   Status.INCOMPATIBLE: "#ef5f5f", Status.UNKNOWN: "#7d8590"},
+                   Status.INCOMPATIBLE: "#ef5f5f", Status.DUPLICATE: "#ef5f5f", Status.UNKNOWN: "#7d8590"},
     },
     "light": {
         "bg": "#f3f4f6", "card": "#ffffff", "border": "#e2e5ea",
@@ -48,7 +48,7 @@ THEMES: dict[str, dict] = {
         "dep_bg": "#dbeafe", "user_bg": "#ede4fb", "dep_mark": "#3b82f6", "user_mark": "#8b5cf6",
         "danger": "#dc3545", "danger_hover": "#c82333",
         "status": {Status.OUTDATED: "#c47600", Status.CHANGE: "#374151", Status.UP_TO_DATE: "#0f9d4f",
-                   Status.INCOMPATIBLE: "#d23c3c", Status.UNKNOWN: "#7d8590"},
+                   Status.INCOMPATIBLE: "#d23c3c", Status.DUPLICATE: "#d23c3c", Status.UNKNOWN: "#7d8590"},
     },
 }
 

@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -143,11 +144,11 @@ def get_latest_versions_by_hashes(hashes: list[str], loaders: list[str], game_ve
 
 def get_projects(ids: list[str]) -> dict[str, dict]:
     """프로젝트 id -> 프로젝트 정보(이름, 아이콘 등). GET /projects?ids=[...]"""
-    result: dict[str, dict] = {}
-    for chunk in _chunks(ids, PROJECT_BATCH):
-        for p in _api("GET", "/projects", params={"ids": json.dumps(chunk)}):
-            result[p["id"]] = p
-    return result
+    def fetch(chunk: list[str]) -> list[dict]:
+        return _api("GET", "/projects", params={"ids": json.dumps(chunk)})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:  # 모드가 많아 나눠 받을 때는 동시에
+        return {p["id"]: p for projects in pool.map(fetch, _chunks(ids, PROJECT_BATCH)) for p in projects}
 
 
 def get_versions(ids: list[str]) -> dict[str, dict]:

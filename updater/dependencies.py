@@ -82,6 +82,7 @@ class DependencyIndex:
     """설치된 모드들의 의존 관계 조회."""
 
     def __init__(self, mods: list[LocalMod], projects: dict[str, dict]):
+        self._mods = mods
         self._projects = projects
         self._titles = {pid: p.get("title", pid) for pid, p in projects.items()}
         self.installed: dict[str, LocalMod] = {}
@@ -163,5 +164,6 @@ class DependencyIndex:
     def broken_by_removal(self, removing: list[LocalMod]) -> list[tuple[LocalMod, LocalMod]]:
         """(남는 모드, 그 모드가 필수로 쓰는데 지워지는 모드) 목록."""
         gone = {m.path for m in removing}
-        return [(user, m) for m in removing for user, kind in self.users(m)
+        remaining = {m.project_id for m in self._mods if m.path not in gone}  # 같은 모드가 하나 더 있으면 괜찮음
+        return [(user, m) for m in removing if m.project_id not in remaining for user, kind in self.users(m)
                 if kind == "required" and user.path not in gone]

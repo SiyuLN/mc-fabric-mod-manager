@@ -25,7 +25,9 @@ class DeleteDialog(QDialog):
         lay.setContentsMargins(20, 18, 20, 16)
         lay.setSpacing(10)
         lay.addWidget(QLabel(f"{len(mods)}개 모드를 삭제합니다.", objectName="dialogTitle"))
-        lay.addWidget(QLabel(bullet_list([m.title for m in mods], LIST_LIMIT)))
+        # 같은 모드가 여러 개면 어떤 파일을 지우는지 알 수 있게 파일 이름도 표시
+        names = [f"{m.title}  ({m.path.name})" if m.copies else m.title for m in mods]
+        lay.addWidget(QLabel(bullet_list(names, LIST_LIMIT)))
 
         # 남는 모드 중 이 모드를 필수로 쓰는 것
         if broken := index.broken_by_removal(mods):

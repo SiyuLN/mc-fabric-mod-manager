@@ -30,6 +30,8 @@ from .workers import IconWorker, ScanWorker, TagsWorker, TaskWorker, import_work
 
 WINDOW_SIZE = (1100, 680)
 PACK_FILTER = "모드 목록 (*.mrpack)"
+DEPS_TIP = ("목록의 모드에 필요하지만 설치되지 않은 의존 모드를 설치합니다.\n"
+            "모드를 우클릭하면 그 모드의 의존 모드만 설치할 수 있습니다.")
 
 
 class MainWindow(ThreadRunner, QMainWindow):
@@ -117,8 +119,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.gv_combo.addItem("자동 감지", None)
         self.prerelease_check = QCheckBox(
             "Alpha / Beta 포함",
-            toolTip="체크하면 모드의 Alpha / Beta 버전도 업데이트 대상으로 봅니다.\n"
-                    "기본은 Release 버전만 확인합니다.")
+            toolTip="체크하면 정식(Release) 버전뿐 아니라 Alpha / Beta 버전도 찾습니다.\n"
+                    "‘업데이트 확인’을 누르면 적용되고, 모드 추가와 의존 모드 설치에도 함께 적용됩니다.")
         self.checked_version_label = QLabel("확인한 버전: —", objectName="muted")
         self.scan_btn = QPushButton("업데이트 확인", objectName="primary")
         self.scan_btn.clicked.connect(self._scan)
@@ -145,8 +147,7 @@ class MainWindow(ThreadRunner, QMainWindow):
                                               "Ctrl / Shift로 여러 개를 고를 수 있고, Delete 키나 우클릭으로도 삭제됩니다.")
         self.delete_btn.clicked.connect(self._delete_selected)
         self.deps_btn = QPushButton("의존 모드 설치", objectName="small", enabled=False,
-                                    toolTip="목록의 모드들이 필요로 하는데 설치되지 않은 의존 모드를 설치합니다.\n"
-                                            "모드를 우클릭하면 그 모드의 의존 모드만 설치할 수 있습니다.")
+                                    toolTip=DEPS_TIP)
         self.deps_btn.clicked.connect(lambda: self._open_deps_dialog(self.mods))
         self.import_btn = QPushButton("목록 가져오기", objectName="small",
                                       toolTip="다른 사람에게 받은 모드 목록 파일(.mrpack)을 열어\n"
@@ -195,7 +196,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.status_label = QLabel("폴더를 선택하고 ‘업데이트 확인’을 누르세요.", objectName="muted")
         self.progress = BatchProgressBar(220)
         self.backup_check = QCheckBox(
-            "기존 파일 백업", toolTip="모드를 업데이트하거나 삭제할 때 기존 파일을 지우지 않고\n"
+            "기존 파일 백업", toolTip="모드를 업데이트, 교체, 삭제할 때 기존 파일을 지우지 않고\n"
                                       "모드 폴더 안의 ‘backup 날짜-시간’ 폴더로 옮깁니다.")
         self.update_btn = QPushButton("선택 항목 업데이트", objectName="primary", enabled=False)
         self.update_btn.clicked.connect(self._update_selected)
@@ -255,7 +256,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         그때 필요한 너비로 시작해서, 사용 중에 창이 저절로 넓어지지 않게 합니다."""
         worst = [
             (self.summary_label, "  ·  ".join(
-                f"{k} 999" for k in ("전체", "업데이트", "버전 변경", "최신", "호환 없음", "미등록"))),
+                f"{k} 999" for k in ("전체", "중복", "업데이트", "버전 변경", "최신", "호환 없음", "미등록"))),
             (self.delete_btn, "모드 삭제 (999)"),
             (self.deps_btn, "의존 모드 설치 (999)"),
             (self.update_btn, "선택 항목 업데이트 (999)"),
@@ -285,7 +286,10 @@ class MainWindow(ThreadRunner, QMainWindow):
         counts = {s: 0 for s in Status}
         for m in self.mods:
             counts[m.status] += 1
-        parts = [f"전체 {len(self.mods)}", f"업데이트 {counts[Status.OUTDATED]}"]
+        parts = [f"전체 {len(self.mods)}"]
+        if counts[Status.DUPLICATE]:
+            parts.append(f"중복 {counts[Status.DUPLICATE]}")
+        parts.append(f"업데이트 {counts[Status.OUTDATED]}")
         if counts[Status.CHANGE]:
             parts.append(f"버전 변경 {counts[Status.CHANGE]}")
         parts.append(f"최신 {counts[Status.UP_TO_DATE]}")
@@ -336,6 +340,8 @@ class MainWindow(ThreadRunner, QMainWindow):
     def _open_folder(self):
         if self.folder.is_dir():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder)))
+        else:
+            self._warn_no_folder()
 
     # ================================================================ 업데이트 확인
     def _scan(self):
@@ -428,8 +434,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         required = sum(d.kind == "required" for d in missing)
         self.deps_btn.setText(f"의존 모드 설치 ({len(missing)})" if missing else "의존 모드 설치")
         self.deps_btn.setEnabled(bool(missing) and not self._busy and bool(self._checked_gv))
-        if missing:
-            self.deps_btn.setToolTip(f"설치되지 않은 의존 모드: 필수 {required}개, 선택 {len(missing) - required}개")
+        count = f"\n\n설치되지 않은 의존 모드: 필수 {required}개, 선택 {len(missing) - required}개" if missing else ""
+        self.deps_btn.setToolTip(DEPS_TIP + count)
 
     def _open_add_dialog(self, preset=None):
         """모드 추가 창. preset(미설치 의존 모드 목록)을 주면 검색 대신 그 목록으로 시작."""

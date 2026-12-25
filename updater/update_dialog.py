@@ -7,10 +7,15 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from .links import NameTipMixin
 from .mods import LocalMod, primary_file
 from .ui_common import ICON_SIZE
 
 MAX_ROWS = 10  # 이보다 많으면 스크롤
+
+
+class _UpdateTable(NameTipMixin, QTreeWidget):
+    """이름이 잘렸을 때만 이름 툴팁이 나오는 표."""
 
 
 class UpdateDialog(QDialog):
@@ -24,8 +29,8 @@ class UpdateDialog(QDialog):
         lay.setSpacing(10)
         lay.addWidget(QLabel(f"{len(mods)}개 모드를 업데이트합니다.", objectName="dialogTitle"))
 
-        table = QTreeWidget(rootIsDecorated=False, focusPolicy=Qt.NoFocus,
-                            selectionMode=QTreeWidget.NoSelection, uniformRowHeights=True)
+        table = _UpdateTable(rootIsDecorated=False, focusPolicy=Qt.NoFocus,
+                             selectionMode=QTreeWidget.NoSelection, uniformRowHeights=True)
         table.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         table.setHeaderLabels(["모드", "현재 버전", "새 버전"])
         for m in mods:
@@ -33,7 +38,6 @@ class UpdateDialog(QDialog):
             item.setSizeHint(0, QSize(0, ICON_SIZE + 12))  # 아이콘이 없는 모드도 같은 높이
             if icon := icons.get(m.project_id):
                 item.setIcon(0, icon)
-            item.setToolTip(0, m.title)
             item.setToolTip(1, m.path.name)
             if file := primary_file(m.latest):
                 item.setToolTip(2, file["filename"])

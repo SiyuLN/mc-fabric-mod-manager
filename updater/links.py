@@ -1,17 +1,46 @@
-"""목록의 모드 이름을 링크처럼 클릭할 수 있게 하는 도우미 (메인 표, 모드 추가 / 의존 모드 설치 창)."""
+"""목록의 모드 이름 칸 도우미: 이름이 잘렸을 때만 툴팁으로 표시, 이름을 링크처럼 클릭."""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import (
+    QApplication, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QTreeWidget, QTreeWidgetItem,
+)
 
-LINK_HINT = "클릭하면 Modrinth 페이지를 엽니다."
+
+class NameTipMixin:
+    """이름이 칸보다 길어 잘렸을 때만 툴팁으로 전체 이름을 보여 줍니다.
+    이름 칸 항목에 setToolTip()으로 넣은 글(작성자 등)은 잘리지 않아도 항상 보여 줍니다."""
+    NAME_COLUMN = 0
+
+    def _name_rect(self, index: QModelIndex) -> tuple[QRect, int]:
+        """(이름을 그릴 수 있는 영역, 이름 전체를 그리는 데 필요한 너비)"""
+        opt = QStyleOptionViewItem()
+        self.initViewItemOption(opt)
+        opt.rect = self.visualRect(index)
+        self.itemDelegateForIndex(index).initStyleOption(opt, index)
+        rect = self.style().subElementRect(QStyle.SE_ItemViewItemText, opt, self)
+        margin = self.style().pixelMetric(QStyle.PM_FocusFrameHMargin, opt, self) + 1
+        return rect, opt.fontMetrics.horizontalAdvance(opt.text) + 2 * margin
+
+    def name_tooltip(self, index: QModelIndex) -> str:
+        rect, needed = self._name_rect(index)
+        name = index.data(Qt.DisplayRole) if needed > rect.width() else ""
+        return "\n".join(t for t in (name, index.data(Qt.ToolTipRole)) if t)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.ToolTip:
+            index = self.indexAt(event.pos())
+            if index.isValid() and index.column() == self.NAME_COLUMN:
+                # 글이 비어 있으면 떠 있던 툴팁을 닫음
+                QToolTip.showText(event.globalPos(), self.name_tooltip(index), self.viewport(), self.visualRect(index))
+                return True
+        return super().viewportEvent(event)
 
 
-class LinkMixin:
+class LinkMixin(NameTipMixin):
     """이름 글자 위에서만 손 모양 커서 + 밑줄. 체크박스·아이콘·빈 곳은 링크가 아닙니다.
     밑줄은 델리게이트가 is_hovered()를 보고 그리고, 클릭 처리는 각 위젯이 link_at()으로 합니다."""
-    LINK_COLUMN = 0
 
     def _init_links(self) -> None:
         self._hover = QPersistentModelIndex()
@@ -25,20 +54,15 @@ class LinkMixin:
             signal.connect(self._schedule_sync)
 
     def is_link(self, index: QModelIndex) -> bool:
-        return index.column() == self.LINK_COLUMN
+        return index.column() == self.NAME_COLUMN
 
     def is_hovered(self, index: QModelIndex) -> bool:
         return self._hover.isValid() and self._hover == index
 
     def link_rect(self, index: QModelIndex) -> QRect:
         """이름 글자가 실제로 그려지는 영역."""
-        opt = QStyleOptionViewItem()
-        self.initViewItemOption(opt)
-        opt.rect = self.visualRect(index)
-        self.itemDelegateForIndex(index).initStyleOption(opt, index)
-        rect = self.style().subElementRect(QStyle.SE_ItemViewItemText, opt, self)
-        margin = self.style().pixelMetric(QStyle.PM_FocusFrameHMargin, opt, self) + 1
-        rect.setWidth(min(rect.width(), opt.fontMetrics.horizontalAdvance(opt.text) + 2 * margin))
+        rect, needed = self._name_rect(index)
+        rect.setWidth(min(rect.width(), needed))
         return rect
 
     def link_at(self, event) -> QModelIndex:
@@ -113,7 +137,7 @@ class LinkTree(LinkMixin, QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._init_links()
-        self.setItemDelegateForColumn(self.LINK_COLUMN, _LinkDelegate(self))
+        self.setItemDelegateForColumn(self.NAME_COLUMN, _LinkDelegate(self))
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)

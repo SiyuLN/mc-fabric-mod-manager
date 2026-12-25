@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTreeWidgetItem, QVBoxLayout,
 )
 
-from .links import LINK_HINT, LinkTree
+from .links import LinkTree
 from .modpack import ImportItem, ImportPlan, installed_file, suggest_game_version, supports
 from .modrinth_api import project_page_url
 from .mods import LocalMod
@@ -191,7 +191,6 @@ class ImportDialog(ThreadRunner, QDialog):
     def _row(self, item: ImportItem) -> QTreeWidgetItem:
         row = QTreeWidgetItem([item.title, item.version_number or "—", ""])
         row.setData(self.COL_NAME, Qt.UserRole, item)
-        row.setToolTip(self.COL_NAME, f"{item.title}\n\n{LINK_HINT}" if item.project else item.title)
         row.setToolTip(self.COL_VERSION, item.file.filename)
         row.setSizeHint(self.COL_NAME, QSize(0, ICON_SIZE + 12))  # 아이콘이 없어도 같은 높이
         row.setCheckState(self.COL_NAME, Qt.Unchecked)

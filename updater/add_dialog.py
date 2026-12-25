@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from .config import LOADER
 from .dependencies import MissingDependency
-from .links import LINK_HINT, LinkTree
+from .links import LinkTree
 from .modrinth_api import project_page_url
 from .mods import primary_file
 from .resolver import PlanNode, Resolver
@@ -205,9 +205,9 @@ class AddModDialog(ThreadRunner, QDialog):
         item = QTreeWidgetItem()
         item.setData(self.COL_NAME, ROLE_PID, pid)
         item.setText(self.COL_NAME, hit["title"])
-        # 이름이 잘려도 볼 수 있게: 이름 + 작성자 + 다운로드 수
-        item.setToolTip(self.COL_NAME, f"{hit['title']}\n작성자: {hit.get('author', '—')}\n"
-                                       f"다운로드: {format_count(hit.get('downloads', 0))}\n\n{LINK_HINT}")
+        # 이름이 잘렸으면 LinkTree가 이 앞에 전체 이름을 붙여 보여 줌
+        item.setToolTip(self.COL_NAME, f"작성자: {hit.get('author', '—')}\n"
+                                       f"다운로드 수: {format_count(hit.get('downloads', 0))}")
         item.setText(self.COL_INFO, hit.get("description", ""))
         item.setToolTip(self.COL_INFO, hit.get("description", ""))
         if pid in self._icons:
@@ -248,7 +248,6 @@ class AddModDialog(ThreadRunner, QDialog):
         item = QTreeWidgetItem()
         item.setData(self.COL_NAME, ROLE_PID, dep.project_id)
         item.setText(self.COL_NAME, dep.title)
-        item.setToolTip(self.COL_NAME, f"{dep.title}\n\n{LINK_HINT}")
         # 필수 / 선택은 글자색으로 구분 (필수 빨강, 선택 주황), 사용처가 여러 개면 '외 n개'
         users = dep.users[0] + (f" 외 {len(dep.users) - 1}개" if len(dep.users) > 1 else "")
         item.setText(self.COL_INFO, users)
@@ -379,7 +378,6 @@ class AddModDialog(ThreadRunner, QDialog):
             it.setText(self.COL_NAME, child.title)
             if child.project_id in self._child_icons:
                 it.setIcon(self.COL_NAME, self._child_icons[child.project_id])
-            it.setToolTip(self.COL_NAME, f"{child.title}\n\n{LINK_HINT}")
             it.setText(self.COL_INFO, KIND_TEXT[child.kind])
             it.setForeground(self.COL_INFO, QColor(self.colors["warn" if child.kind == "incompatible" else "muted"]))
             if child.kind == "incompatible":

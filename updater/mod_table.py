@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .dependencies import DependencyIndex
-from .links import LINK_HINT, LinkMixin
+from .links import LinkMixin
 from .modrinth_api import project_page_url
 from .mods import LocalMod, Status, primary_file
 from .ui_common import ICON_SIZE, rounded_icon
@@ -97,7 +97,7 @@ class _HighlightDelegate(QStyledItemDelegate):
 
 class ModTable(LinkMixin, QTableWidget):
     COL_CHECK, COL_NAME, COL_CURRENT, COL_LATEST, COL_DEPS, COL_STATUS = range(6)
-    LINK_COLUMN = COL_NAME
+    NAME_COLUMN = COL_NAME
     HEADERS = ["", "모드", "현재 버전", "최신 버전", "의존 관계", "상태"]
 
     selection_changed = Signal()       # 업데이트 체크 상태가 바뀜
@@ -194,8 +194,6 @@ class ModTable(LinkMixin, QTableWidget):
         self.setItem(row, self.COL_CHECK, check)
 
         name = QTableWidgetItem(mod.title)
-        if mod.project:
-            name.setToolTip(f"{mod.title}\n\n{LINK_HINT}")
         if pid := mod.project_id:
             self._rows_by_project.setdefault(pid, []).append(row)
             if pid in self._icons:

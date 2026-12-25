@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import zip_longest
 
 OPERATORS = (">=", "<=", ">", "<", "=", "~", "^")
@@ -27,6 +28,7 @@ class Version:
         return ".".join(map(str, self.parts)) + (f"-{self.prerelease}" if self.prerelease else "")
 
 
+@lru_cache(maxsize=4096)  # 같은 조건을 여러 번 비교하므로
 def parse_version(text: str) -> Version | None:
     text = text.partition("+")[0]  # 빌드 정보는 비교하지 않음
     core, dash, prerelease = text.partition("-")
@@ -81,6 +83,7 @@ def _parse_term(text: str) -> list[Term] | None:
     return [(">=", base), ("<", Version((*base.parts[:-1], base.parts[-1] + 1), ""))]
 
 
+@lru_cache(maxsize=4096)
 def parse_condition(text: str) -> list[Term] | None:
     """공백으로 나뉜 조건들 (모두 만족해야 함). 빈 목록 = 아무 버전이나."""
     terms: list[Term] = []

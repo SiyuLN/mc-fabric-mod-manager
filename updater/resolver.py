@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from . import modrinth_api as api
 from .dependencies import FABRIC_API, lookup_version_projects, version_dependencies
-from .mods import Dependency, pick_version
+from .mods import Dependency, ModInfo, fetch_infos, pick_version
 
 MAX_DEPTH = 4  # 의존 모드의 의존 모드… 를 몇 단계까지 따라갈지
 MAX_REQUESTS = 6  # 버전 목록을 동시에 요청할 최대 개수
@@ -22,6 +22,7 @@ class PlanNode:
     children: list["PlanNode"] = field(default_factory=list)
     wanted_id: str | None = None  # 이 모드를 쓰는 모드가 지정한 버전
     pinned: bool = False          # 지정한 버전을 골라서 최신 버전과 다름
+    info: ModInfo | None = None   # 설치할 파일의 fabric.mod.json (충돌 확인용, None = 알 수 없음)
 
     @property
     def project_id(self) -> str:
@@ -34,6 +35,19 @@ class PlanNode:
     @property
     def installable(self) -> bool:
         return self.kind != "incompatible" and not self.installed and self.version is not None
+
+
+def load_infos(root: PlanNode) -> None:
+    """설치할 수 있는 모든 노드의 info를 채웁니다."""
+    nodes, todo = [], [root]
+    while todo:
+        node = todo.pop()
+        todo += node.children
+        if node.installable:
+            nodes.append(node)
+    infos = fetch_infos([n.version for n in nodes])
+    for n in nodes:
+        n.info = infos[n.version["id"]]
 
 
 class Resolver:

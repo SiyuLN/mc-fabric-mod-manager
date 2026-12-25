@@ -469,7 +469,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         if self._busy or not self._checked_gv:
             return
         dialog = AddModDialog(self, self.folder, self._checked_gv, self._scan_prerelease,
-                              self.dep_index.installed_ids, theme.THEMES[self.theme_name], preset)
+                              self.dep_index.installed_ids, theme.THEMES[self.theme_name], preset,
+                              self.dep_index)
         dialog.exec()
         if dialog.installed_count:
             self._scan()  # 목록에 반영

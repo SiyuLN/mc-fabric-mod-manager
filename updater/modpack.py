@@ -73,7 +73,7 @@ def export_pack(dest: Path, name: str, game_version: str, mods: list[LocalMod],
         tmp.replace(dest)
     except OSError as e:
         tmp.unlink(missing_ok=True)
-        raise ModrinthError(f"파일을 저장할 수 없습니다: {e}") from e
+        raise ModrinthError(f"파일을 저장하지 못했습니다. ({e.strerror or e})") from e
     return dest
 
 
@@ -241,7 +241,7 @@ def install_item(item: ImportItem, pack_path: Path, folder: Path, backup_dir: Pa
         old = [m for m in item.replaces if m.path.exists() and (m.path == target or sha1_of(m.path) == m.sha1)]
         replace_mods(old, tmp, target, backup_dir)
     except OSError as e:
-        raise ModrinthError(f"파일을 저장할 수 없습니다: {e}") from e
+        raise ModrinthError(f"파일을 저장하지 못했습니다. ({e.strerror or e})") from e
     finally:
         tmp.unlink(missing_ok=True)
     return target

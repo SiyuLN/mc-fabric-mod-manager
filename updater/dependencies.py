@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Collection
 
@@ -204,22 +205,37 @@ class DependencyIndex:
 
     def new_issues(self, updating: Collection[Path]) -> list[VersionIssue]:
         """updating을 새 버전으로 바꾸면 새로 생기는 문제 (지금도 있는 문제는 제외)."""
-        now = {i.key for m in self._mods for i in self.version_issues(m)}
-        return [i for m in self._mods for i in self.version_issues(m, updating) if i.key not in now]
+        return [i for m in self._mods for i in self.version_issues(m, updating) if i.key not in self._issues_now]
+
+    @cached_property
+    def _issues_now(self) -> set[tuple]:
+        return {i.key for m in self._mods for i in self.version_issues(m)}
+
+    def issues_if_added(self, added: list[LocalMod]) -> list[VersionIssue]:
+        """added(info와 latest_info를 채운 모드들)를 설치하면 새로 생기는 문제."""
+        after = DependencyIndex([*self._mods, *added], {})
+        paths = {m.path for m in added}
+        return [i for m in after._mods for i in after.version_issues(m, paths) if i.key not in self._issues_now]
 
     def blocked_updates(self) -> dict[Path, VersionIssue]:
         """업데이트할 수 있는 모드 중, 업데이트하면 다른 모드와 맞지 않게 되는 것과 그 이유.
         모두 업데이트한다고 보고 문제가 되는 모드를 하나씩 뺍니다. (함께 업데이트하면 괜찮은 모드는 빠지지 않음)"""
         updating = {m.path for m in self._mods if m.status is Status.OUTDATED}
         blocked: dict[Path, VersionIssue] = {}
-        while issue := next((i for i in self.new_issues(updating) if {i.mod.path, i.other.path} & updating), None):
-            path = issue.other.path if issue.other.path in updating else issue.mod.path
-            updating.discard(path)
-            blocked[path] = issue
-        for path in list(blocked):  # 다른 모드가 빠져서 이제 괜찮아졌으면 다시 넣음
-            if not self.new_issues(updating | {path}):
-                updating.add(path)
-                del blocked[path]
+        changed = True
+        while changed:  # 하나를 빼면 다른 모드가 새로 문제가 될 수 있으므로 더 뺄 것이 없을 때까지
+            changed = False
+            for m in self._mods:
+                while issue := next((i for i in self.version_issues(m, updating) if i.key not in self._issues_now
+                                     and {m.path, i.other.path} & updating), None):
+                    path = issue.other.path if issue.other.path in updating else m.path
+                    updating.discard(path)
+                    blocked[path] = issue
+                    changed = True
+        # 다른 모드가 빠져서 이제 괜찮아졌으면 다시 넣음 (더 넣을 것이 없을 때까지)
+        while path := next((p for p in blocked if not self.new_issues(updating | {p})), None):
+            updating.add(path)
+            del blocked[path]
         return blocked
 
     def has_conflict(self, mod: LocalMod) -> bool:

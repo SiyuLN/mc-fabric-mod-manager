@@ -248,22 +248,31 @@ def _find_prerelease_only(mods: list[LocalMod], loader: str, game_version: str, 
 _remote_info: dict[str, ModInfo | None] = {}  # 파일 sha1 -> 정보 (다시 확인할 때 또 받지 않도록)
 
 
-def fetch_latest_info(mods: list[LocalMod]) -> None:
-    """바꿀 버전이 있는 모드의 새 파일에서 버전 조건만 읽습니다. 못 읽으면 None(알 수 없음)으로 둡니다."""
-    def read(file: dict) -> ModInfo | None:
-        sha1 = file["hashes"]["sha1"]
-        if sha1 not in _remote_info:
-            try:
-                _remote_info[sha1] = read_mod_info(api.RemoteFile(file["url"], file["size"]))
-            except ModrinthError:  # 인터넷 문제일 수 있으므로 기억하지 않고 다음에 다시 시도
-                return None
-        return _remote_info[sha1]
+def _read_remote_info(version: dict) -> ModInfo | None:
+    if not (file := primary_file(version)):
+        return None
+    sha1 = file["hashes"]["sha1"]
+    if sha1 not in _remote_info:
+        try:
+            _remote_info[sha1] = read_mod_info(api.RemoteFile(file["url"], file["size"]))
+        except ModrinthError:  # 인터넷 문제일 수 있으므로 기억하지 않고 다음에 다시 시도
+            return None
+    return _remote_info[sha1]
 
-    targets = [(m, file) for m in mods if m.status in (Status.OUTDATED, Status.CHANGE)
-               and (file := primary_file(m.latest))]
+
+def fetch_infos(versions: list[dict]) -> dict[str, ModInfo | None]:
+    """아직 받지 않은 버전들의 파일에서 버전 조건만 읽습니다. 버전 id -> 정보 (못 읽으면 None = 알 수 없음)"""
+    unique = {v["id"]: v for v in versions}
     with ThreadPoolExecutor(max_workers=12) as pool:
-        for (m, _), info in zip(targets, pool.map(lambda t: read(t[1]), targets)):
-            m.latest_info = info
+        return dict(zip(unique, pool.map(_read_remote_info, unique.values())))
+
+
+def fetch_latest_info(mods: list[LocalMod]) -> None:
+    """바꿀 버전이 있는 모드의 새 파일 정보를 채웁니다."""
+    targets = [m for m in mods if m.status in (Status.OUTDATED, Status.CHANGE)]
+    infos = fetch_infos([m.latest for m in targets])
+    for m in targets:
+        m.latest_info = infos[m.latest["id"]]
 
 
 def fetch_projects(mods: list[LocalMod]) -> dict[str, dict]:
@@ -322,7 +331,10 @@ def _primary_target(version: dict | None, folder: Path) -> tuple[dict, Path]:
     file = primary_file(version)
     if not file:
         raise ModrinthError("다운로드할 파일이 없습니다.")
-    return file, folder / file["filename"]
+    name = file["filename"]
+    if any(c in name for c in '/\\:'):  # 모드 폴더 밖에 저장되지 않도록
+        raise ModrinthError(f"파일 이름이 올바르지 않습니다: {name}")
+    return file, folder / name
 
 
 def _download_part(file: dict, target: Path, progress_cb: ByteProgress | None) -> Path:

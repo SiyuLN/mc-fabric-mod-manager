@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Iterable
 
 from PySide6.QtCore import QThread, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QMessageBox, QProgressBar, QWidget
+
+from .dependencies import VersionIssue
 
 ICON_SIZE = 28
 LIST_LIMIT = 15  # 확인 창에 나열할 최대 개수
@@ -82,6 +85,12 @@ def bullet_list(lines: list[str], limit: int = LIST_LIMIT) -> str:
     if len(lines) > limit:
         out.append(f"… 외 {len(lines) - limit}개")
     return "\n".join(out)
+
+
+def issues_text(issues: Iterable[VersionIssue], action: str, limit: int = 6) -> str:
+    """버전이 맞지 않게 되는 모드 경고 (action: "바꾸면", "설치하면")."""
+    return (f"⚠ 이대로 {action} 버전이 맞지 않는 모드가 생겨 게임이 실행되지 않을 수 있습니다.\n"
+            + bullet_list([f"{i.mod.title}  →  {i.text}" for i in issues], limit))
 
 
 def result_text(ok: int, action: str) -> str:

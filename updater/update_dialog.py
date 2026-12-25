@@ -12,10 +12,9 @@ from PySide6.QtWidgets import (
 from .dependencies import VersionIssue
 from .links import NameTipMixin
 from .mods import LocalMod, Status, primary_file
-from .ui_common import ICON_SIZE, bullet_list
+from .ui_common import ICON_SIZE, issues_text
 
 MAX_ROWS = 10  # 이보다 많으면 스크롤
-ISSUE_LIMIT = 6
 
 
 class _UpdateTable(NameTipMixin, QTreeWidget):
@@ -66,8 +65,7 @@ class UpdateDialog(QDialog):
             warnings.append(f"⚠ {lower}개 모드는 지금보다 낮은 게임 버전용으로 바뀝니다.\n"
                             "‘게임 버전’을 맞게 선택했는지 확인하세요.")
         if issues:
-            warnings.append("⚠ 이대로 바꾸면 버전이 맞지 않는 모드가 생겨 게임이 실행되지 않을 수 있습니다.\n"
-                            + bullet_list([f"{i.mod.title}  →  {i.text}" for i in issues], ISSUE_LIMIT))
+            warnings.append(issues_text(issues, "바꾸면"))
         for text in warnings:
             box = QFrame(objectName="warnBox")
             box_lay = QVBoxLayout(box)

@@ -14,7 +14,7 @@ from .dependencies import resolve_dependencies
 from .modpack import ImportItem, install_item
 from .modrinth_api import ByteProgress
 from .mods import LocalMod
-from .resolver import Resolver
+from .resolver import Resolver, load_infos
 
 
 class TaskWorker(QThread):
@@ -188,6 +188,8 @@ class ResolveWorker(QThread):
 
     def run(self):
         try:
-            self.done.emit(self.project_id, self.resolver.resolve(self.project_id, self.wanted_id))
+            root = self.resolver.resolve(self.project_id, self.wanted_id)
+            load_infos(root)
+            self.done.emit(self.project_id, root)
         except Exception as e:
             self.failed.emit(self.project_id, str(e))

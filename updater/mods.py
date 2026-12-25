@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -18,6 +20,7 @@ ScanProgress = Callable[[int, int, str], None]  # (index, total, 파일 이름)
 
 class Status(Enum):
     OUTDATED = auto()      # 업데이트 가능
+    CHANGE = auto()        # 설치된 모드보다 낮은 게임 버전을 선택함 (업데이트가 아니라 버전 변경)
     INCOMPATIBLE = auto()  # Modrinth에 있지만 선택한 게임 버전용 파일 없음
     UP_TO_DATE = auto()    # 최신
     UNKNOWN = auto()       # Modrinth 미등록
@@ -55,6 +58,7 @@ class LocalMod:
     latest: dict | None = None    # 선택한 게임 버전 기준 최신 Version
     project: dict | None = None
     dependencies: list[Dependency] = field(default_factory=list)  # 설치된 버전의 의존 모드
+    lower_game: bool = False      # 선택한 게임 버전이 설치된 파일이 지원하는 버전보다 낮은지
 
     @property
     def project_id(self) -> str | None:
@@ -82,7 +86,7 @@ class LocalMod:
         if self.latest["id"] == self.current["id"] or (
                 latest_file and latest_file["hashes"].get("sha1") == self.sha1):
             return Status.UP_TO_DATE
-        return Status.OUTDATED
+        return Status.CHANGE if self.lower_game else Status.OUTDATED
 
 
 # --------------------------------------------------------------------------- #
@@ -115,15 +119,44 @@ def identify(mods: list[LocalMod]) -> None:
 
 def check_updates(mods: list[LocalMod], loader: str, game_version: str,
                   include_prerelease: bool = False) -> None:
-    known = list({m.sha1 for m in mods if m.current})
-    if not known:
-        return
-    latest = api.get_latest_versions_by_hashes(
-        known, [loader], [game_version], version_types(include_prerelease))
+    if known := [m for m in mods if m.current]:
+        _apply_latest(mods, _find_latest(known, loader, game_version, include_prerelease), loader, game_version)
+
+
+def identify_and_check(mods: list[LocalMod], loader: str, game_version: str,
+                       include_prerelease: bool = False) -> None:
+    """identify + check_updates. 게임 버전을 이미 알 때는 두 요청을 동시에 보내 기다리는 시간을 줄입니다."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        latest = pool.submit(_find_latest, mods, loader, game_version, include_prerelease)
+        identify(mods)
+        _apply_latest(mods, latest.result(), loader, game_version)
+
+
+def _find_latest(mods: list[LocalMod], loader: str, game_version: str, include_prerelease: bool) -> dict[str, dict]:
+    return api.get_latest_versions_by_hashes(
+        list({m.sha1 for m in mods}), [loader], [game_version], version_types(include_prerelease))
+
+
+def _apply_latest(mods: list[LocalMod], latest: dict[str, dict], loader: str, game_version: str) -> None:
     for m in mods:
         m.latest = latest.get(m.sha1) if m.current else None
         if m.latest and _is_downgrade(m.current, m.latest, loader, game_version):
             m.latest = m.current
+        m.lower_game = bool(m.current) and _is_lower_game(m.current, game_version)
+
+
+def _release_key(version: str) -> tuple[int, ...] | None:
+    """'1.21.1' -> (1, 21, 1). 스냅샷 등 정식 버전이 아니면 None."""
+    return tuple(map(int, version.split("."))) if re.fullmatch(r"\d+(\.\d+)+", version) else None
+
+
+def _is_lower_game(current: dict, game_version: str) -> bool:
+    """설치된 파일이 game_version을 지원하지 않고, 그보다 높은 게임 버전용인지."""
+    supported = current.get("game_versions", [])
+    target = _release_key(game_version)
+    if target is None or game_version in supported:
+        return False
+    return any(key > target for v in supported if (key := _release_key(v)))
 
 
 def _is_downgrade(current: dict, candidate: dict, loader: str, game_version: str) -> bool:
@@ -234,7 +267,7 @@ def remove_mod(mod: LocalMod, backup_dir: Path | None) -> None:
         else:
             mod.path.unlink()
     except OSError as e:
-        raise ModrinthError(f"파일을 옮기거나 지울 수 없습니다 (게임 실행 중?): {e}") from e
+        raise ModrinthError(f"파일을 옮기거나 지우지 못했습니다. 게임이 실행 중이면 종료하고 다시 시도하세요. ({e})") from e
 
 
 def _move_to_backup(path: Path, backup_dir: Path) -> Path:

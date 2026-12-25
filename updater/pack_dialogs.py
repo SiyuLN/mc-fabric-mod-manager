@@ -84,7 +84,7 @@ class ExportDialog(QDialog):
         self.include_check.toggled.connect(self._refresh)
         if unregistered:
             lay.addWidget(_warn_box(
-                f"Modrinth에 없는 모드 {len(unregistered)}개는 목록에서 빠집니다.\n"
+                f"Modrinth에 없는 모드 {len(unregistered)}개는 파일을 함께 넣지 않으면 목록에서 빠집니다.\n"
                 + bullet_list([m.path.name for m in unregistered], LIST_LIMIT)))
             lay.addWidget(self.include_check)
             lay.addWidget(QLabel("재배포를 금지한 모드도 있으니, 다른 사람에게 줄 때는 확인하세요.", objectName="muted"))
@@ -200,7 +200,7 @@ class ImportDialog(ThreadRunner, QDialog):
         else:
             row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
             old = ", ".join(m.current_version or m.path.name for m in item.replaces)
-            text = f"교체 (지금 {old})" if old else "새로 설치"
+            text = f"교체 (현재 {old})" if old else "새로 설치"
             tip = "바뀌는 파일:\n" + "\n".join(f"• {m.path.name}" for m in item.replaces) if old else ""
             color = "text"
             if item.version:

@@ -17,11 +17,13 @@ from .ui_common import ICON_SIZE, rounded_icon
 
 STATUS_LABEL = {
     Status.OUTDATED: "↑  업데이트 가능",
+    Status.CHANGE: "↓  버전 변경",
     Status.UP_TO_DATE: "✓  최신",
     Status.INCOMPATIBLE: "호환 버전 없음",
     Status.UNKNOWN: "Modrinth 미등록",
 }
-STATUS_ORDER = {Status.OUTDATED: 0, Status.INCOMPATIBLE: 1, Status.UP_TO_DATE: 2, Status.UNKNOWN: 3}
+STATUS_ORDER = {Status.OUTDATED: 0, Status.CHANGE: 1, Status.INCOMPATIBLE: 2, Status.UP_TO_DATE: 3, Status.UNKNOWN: 4}
+CHANGE_TIP = "설치된 모드보다 낮은 게임 버전을 선택했습니다.\n선택한 게임 버전용으로 바꾸려면 직접 체크하세요."
 KIND_LABEL = {"required": "필수", "optional": "선택"}
 
 
@@ -40,7 +42,7 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
         return f"<span style='color:{color}'>{line}</span>" if color else line
 
     if needs := index.needs(mod):
-        lines.append("이 모드가 필요로 하는 모드")
+        lines.append("이 모드에 필요한 모드")
         for d in needs:
             text = f"{index.title(d.project_id)} — {KIND_LABEL[d.kind]}"
             if index.is_installed(d.project_id):
@@ -51,7 +53,7 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
         lines.append("이 모드를 사용하는 모드")
         lines += [entry(f"{u.title} — {KIND_LABEL[k]}") for u, k in users]
     if conflicts := index.conflicts(mod):
-        lines.append("함께 쓰면 안 되는 모드 (설치됨)")
+        lines.append("함께 쓸 수 없는 모드 (설치됨)")
         lines += [entry(index.title(pid), DEPS_WARN) for pid in conflicts]
     if not lines:
         return "의존 관계 없음" if mod.current else "Modrinth 정보가 없어 의존 관계를 알 수 없습니다."
@@ -188,8 +190,9 @@ class ModTable(LinkMixin, QTableWidget):
 
         check = QTableWidgetItem()
         check.setData(Qt.UserRole, mod)
-        # 업데이트할 게 없으면 비활성화된 체크박스로 표시
-        check.setFlags(Qt.ItemIsUserCheckable | (Qt.ItemIsEnabled if outdated else Qt.NoItemFlags))
+        # 바꿀 버전이 없으면 비활성화된 체크박스로 표시. 버전 변경은 직접 골라야 함
+        replaceable = outdated or mod.status is Status.CHANGE
+        check.setFlags(Qt.ItemIsUserCheckable | (Qt.ItemIsEnabled if replaceable else Qt.NoItemFlags))
         check.setCheckState(Qt.Checked if outdated else Qt.Unchecked)
         self.setItem(row, self.COL_CHECK, check)
 
@@ -214,7 +217,10 @@ class ModTable(LinkMixin, QTableWidget):
         self.setItem(row, self.COL_LATEST, latest)
 
         self.setItem(row, self.COL_DEPS, self._deps_item(mod))
-        self.setItem(row, self.COL_STATUS, QTableWidgetItem(STATUS_LABEL[mod.status]))
+        status = QTableWidgetItem(STATUS_LABEL[mod.status])
+        if mod.status is Status.CHANGE:
+            status.setToolTip(CHANGE_TIP)
+        self.setItem(row, self.COL_STATUS, status)
 
     def _deps_item(self, mod: LocalMod) -> QTableWidgetItem:
         index = self._index
@@ -417,6 +423,6 @@ class ModTable(LinkMixin, QTableWidget):
         mods = self.selected_mods()
         menu = QMenu(self)
         if self._index and (missing := self._index.missing_dependencies(mods)):
-            menu.addAction(f"미설치 의존 모드 설치… ({len(missing)})", self.install_deps_requested.emit)
-        menu.addAction(f"삭제 ({len(mods)}개)" if len(mods) > 1 else "삭제", self.delete_requested.emit)
+            menu.addAction(f"의존 모드 설치… ({len(missing)})", self.install_deps_requested.emit)
+        menu.addAction(f"모드 삭제… ({len(mods)})" if len(mods) > 1 else "모드 삭제…", self.delete_requested.emit)
         menu.exec(self.viewport().mapToGlobal(pos))

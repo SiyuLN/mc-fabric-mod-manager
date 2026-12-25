@@ -71,12 +71,15 @@ def _open(req: urllib.request.Request, timeout: float = TIMEOUT, retries: int = 
             if e.code == 410:  # Modrinth가 이 API 버전을 완전히 종료했을 때
                 raise ModrinthError("Modrinth API가 바뀌어 이 버전의 프로그램에서는 사용할 수 없습니다. "
                                     "새 버전이 있는지 확인하세요.") from e
+            if e.code == 429:
+                raise ModrinthError("Modrinth에 요청을 너무 많이 보냈습니다. 잠시 후 다시 시도하세요.") from e
+            if e.code >= 500:
+                raise ModrinthError(f"서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도하세요. (HTTP {e.code})") from e
             raise ModrinthError(f"HTTP {e.code} {e.reason}: {req.full_url}") from e
         except urllib.error.URLError as e:
             raise ModrinthError(f"서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.\n({e.reason})") from e
         except TimeoutError as e:
-            raise ModrinthError("요청 시간이 초과되었습니다.") from e
-    raise ModrinthError("요청 한도를 초과했습니다. 잠시 후 다시 시도하세요.")
+            raise ModrinthError("서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.") from e
 
 
 def _api(method: str, path: str, *, params: dict | None = None, body: dict | None = None):
@@ -96,7 +99,7 @@ def _api(method: str, path: str, *, params: dict | None = None, body: dict | Non
                 raw = gzip.decompress(raw)
             return json.loads(raw)
     except (OSError, EOFError, ValueError, http.client.HTTPException) as e:  # 끊김, 타임아웃, 깨진 응답
-        raise ModrinthError(f"응답을 읽는 중 오류: {e}") from e
+        raise ModrinthError(f"서버 응답을 읽지 못했습니다. 잠시 후 다시 시도하세요. ({e})") from e
 
 
 def _chunks(items: list, size: int) -> Iterator[list]:
@@ -220,10 +223,10 @@ def download_file(url: str, dest: Path, hashes: dict[str, str],
                     progress_cb(received, total)
     except (OSError, http.client.HTTPException) as e:
         dest.unlink(missing_ok=True)
-        raise ModrinthError(f"다운로드 중 오류: {e}") from e
+        raise ModrinthError(f"파일을 다운로드하지 못했습니다. ({e})") from e
     except BaseException:
         dest.unlink(missing_ok=True)
         raise
     if h.hexdigest() != hashes.get(algorithm, "").lower():
         dest.unlink(missing_ok=True)
-        raise ModrinthError("다운로드한 파일의 해시가 일치하지 않습니다.")
+        raise ModrinthError("다운로드한 파일이 손상되었거나 원본과 다릅니다. 다시 시도하세요.")

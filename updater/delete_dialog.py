@@ -32,7 +32,7 @@ class DeleteDialog(QDialog):
             box = QFrame(objectName="warnBox")
             box_lay = QVBoxLayout(box)
             box_lay.setContentsMargins(12, 10, 12, 10)
-            lines = ["⚠ 아래 모드가 삭제할 모드를 필수로 사용합니다.",
+            lines = ["⚠ 삭제할 모드를 필수로 사용하는 모드가 있습니다.",
                      "삭제하면 게임이 실행되지 않을 수 있습니다."]
             lines += [f"  • {user.title}  →  {gone.title}" for user, gone in broken]
             box_lay.addWidget(QLabel("\n".join(lines), objectName="warn"))
@@ -43,8 +43,8 @@ class DeleteDialog(QDialog):
         if self.candidates:
             lay.addSpacing(4)
             lay.addWidget(QLabel("함께 삭제할 수 있는 의존 모드", objectName="field"))
-            lay.addWidget(QLabel("삭제 후 다른 모드가 더 이상 사용하지 않는 의존 모드입니다.\n"
-                                 "단독으로 쓰는 모드일 수도 있으니 필요 없는 것만 체크하세요.",
+            lay.addWidget(QLabel("위 모드를 삭제하면 사용하는 모드가 없어지는 의존 모드입니다.\n"
+                                 "직접 설치해서 쓰는 모드일 수도 있으니, 필요 없는 것만 체크하세요.",
                                  objectName="muted"))
             self.candidate_list = QListWidget(focusPolicy=Qt.NoFocus,
                                               selectionMode=QListWidget.NoSelection)
@@ -63,7 +63,7 @@ class DeleteDialog(QDialog):
             lay.addWidget(self.candidate_list)
 
         lay.addSpacing(4)
-        lay.addWidget(QLabel("‘기존 파일 백업’이 켜져 있어 모드 폴더 안 backup 폴더로 옮깁니다."
+        lay.addWidget(QLabel("‘기존 파일 백업’이 켜져 있어 파일을 지우지 않고 모드 폴더 안 backup 폴더로 옮깁니다."
                              if backup else "‘기존 파일 백업’이 꺼져 있어 파일을 완전히 삭제합니다.",
                              objectName="muted"))
 

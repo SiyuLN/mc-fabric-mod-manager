@@ -67,12 +67,13 @@ class ScanWorker(QThread):
             gv = self.game_version
             projects: dict = {}
             if mods:
-                self.progress.emit(0, 0, "Modrinth에서 모드 식별 중…")
-                mod_ops.identify(mods)
-                gv = gv or mod_ops.detect_game_version(self.folder, mods, self.releases)
+                self.progress.emit(0, 0, "Modrinth에서 모드와 최신 버전 확인 중…")
                 if gv:
-                    self.progress.emit(0, 0, "최신 버전 확인 중…")
-                    mod_ops.check_updates(mods, self.loader, gv, self.include_prerelease)
+                    mod_ops.identify_and_check(mods, self.loader, gv, self.include_prerelease)
+                else:
+                    mod_ops.identify(mods)
+                    if gv := mod_ops.detect_game_version(self.folder, mods, self.releases):
+                        mod_ops.check_updates(mods, self.loader, gv, self.include_prerelease)
                 self.progress.emit(0, 0, "의존 관계 확인 중…")
                 resolve_dependencies(mods)
                 self.progress.emit(0, 0, "모드 정보 불러오는 중…")

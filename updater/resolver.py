@@ -53,7 +53,7 @@ class Resolver:
     def resolve(self, project_id: str) -> PlanNode:
         project = self._get_projects([project_id]).get(project_id)
         if not project:
-            raise api.ModrinthError("프로젝트 정보를 찾을 수 없습니다.")
+            raise api.ModrinthError("Modrinth에서 모드 정보를 찾을 수 없습니다.")
         root = PlanNode(project, "root", installed=project_id in self.installed)
         # 한 단계씩 내려가며, 같은 단계에 필요한 정보는 한꺼번에 받습니다. (노드, 상위 모드들)
         level: list[tuple[PlanNode, frozenset[str]]] = [(root, frozenset())]

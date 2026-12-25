@@ -80,7 +80,7 @@ def show_result(parent: QWidget, title: str, message: str, errors: list[tuple[st
                 backup_dir: Path | None = None) -> None:
     """작업 결과 알림. 실패가 있으면 경고 창에 목록을 덧붙이고, 백업했으면 '백업 폴더 열기' 버튼을 넣습니다."""
     if backup_dir:
-        message += f"\n\n이전 파일은 모드 폴더 안 백업 폴더에 보관했습니다.\n{backup_dir.name}"
+        message += f"\n\n기존 파일은 모드 폴더 안 backup 폴더에 보관했습니다.\n{backup_dir.name}"
     if errors:
         message += "\n\n실패:\n" + "\n".join(f"• {name}: {err}" for name, err in errors)
     has_backup = backup_dir is not None and backup_dir.is_dir()

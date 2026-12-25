@@ -101,7 +101,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         grid.setVerticalSpacing(10)
 
         # 경로는 '찾아보기…'로만 지정 (직접 입력 불가)
-        self.folder_edit = QLineEdit(placeholderText="mods 폴더 경로", readOnly=True)
+        self.folder_edit = QLineEdit(placeholderText="모드 폴더 경로", readOnly=True)
         self.folder_edit.setFocusPolicy(Qt.NoFocus)
         self.browse_btn = QPushButton("찾아보기…")
         self.browse_btn.clicked.connect(self._browse)
@@ -119,7 +119,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             "Alpha / Beta 포함",
             toolTip="체크하면 모드의 Alpha / Beta 버전도 업데이트 대상으로 봅니다.\n"
                     "기본은 Release 버전만 확인합니다.")
-        self.checked_version_label = QLabel("확인 버전: —", objectName="muted")
+        self.checked_version_label = QLabel("확인한 버전: —", objectName="muted")
         self.scan_btn = QPushButton("업데이트 확인", objectName="primary")
         self.scan_btn.clicked.connect(self._scan)
 
@@ -150,20 +150,20 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.deps_btn.clicked.connect(lambda: self._open_deps_dialog(self.mods))
         self.import_btn = QPushButton("목록 가져오기", objectName="small",
                                       toolTip="다른 사람에게 받은 모드 목록 파일(.mrpack)을 열어\n"
-                                              "같은 버전의 모드를 지금 모드 폴더에 설치합니다.")
+                                              "현재 모드 폴더에 같은 버전의 모드를 설치합니다.")
         self.import_btn.clicked.connect(self._import_pack)
         self.export_btn = QPushButton("목록 내보내기", objectName="small", enabled=False,
-                                      toolTip="지금 목록의 모드와 버전을 작은 파일(.mrpack)로 저장합니다.\n"
-                                              "다른 사람에게 주거나 백업으로 쓸 수 있습니다.\n"
+                                      toolTip="설치된 모드의 이름과 버전 정보를 작은 파일(.mrpack)로 저장합니다.\n"
+                                              "다른 사람에게 보내거나 백업용으로 쓸 수 있습니다.\n"
                                               "‘업데이트 확인’ 후 사용할 수 있습니다.")
         self.export_btn.clicked.connect(self._export_pack)
-        self.legend_label = QLabel(objectName="muted", toolTip="목록에서 모드 하나를 선택하면 관련 모드에 색이 표시됩니다.")
-        self.only_outdated = QCheckBox("업데이트 가능한 모드만")
+        self.legend_label = QLabel(objectName="muted", toolTip="목록에서 모드 하나를 선택하면 그 모드에 필요한 모드와\n그 모드를 사용하는 모드가 색으로 표시됩니다.")
+        self.only_outdated = QCheckBox("업데이트 가능한 모드만 보기")
         self.only_outdated.toggled.connect(lambda on: self.table.set_outdated_only(on))
         self.summary_label = QLabel("", objectName="muted")
-        self.select_all_btn = QPushButton("전체 선택", objectName="small")
+        self.select_all_btn = QPushButton("전체 선택", objectName="small", enabled=False)
         self.select_all_btn.clicked.connect(lambda: self.table.set_all_checked(True))
-        self.select_none_btn = QPushButton("선택 해제", objectName="small")
+        self.select_none_btn = QPushButton("선택 해제", objectName="small", enabled=False)
         self.select_none_btn.clicked.connect(lambda: self.table.set_all_checked(False))
 
         tools = QHBoxLayout()
@@ -195,7 +195,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.status_label = QLabel("폴더를 선택하고 ‘업데이트 확인’을 누르세요.", objectName="muted")
         self.progress = BatchProgressBar(220)
         self.backup_check = QCheckBox(
-            "기존 파일 백업", toolTip="모드 폴더 안의 'backup 날짜-시간' 폴더로 이전 파일을 옮깁니다.")
+            "기존 파일 백업", toolTip="모드를 업데이트하거나 삭제할 때 기존 파일을 지우지 않고\n"
+                                      "모드 폴더 안의 ‘backup 날짜-시간’ 폴더로 옮깁니다.")
         self.update_btn = QPushButton("선택 항목 업데이트", objectName="primary", enabled=False)
         self.update_btn.clicked.connect(self._update_selected)
 
@@ -222,8 +223,10 @@ class MainWindow(ThreadRunner, QMainWindow):
     def _set_busy(self, busy: bool, text: str = ""):
         self._busy = busy
         for w in (self.scan_btn, self.browse_btn, self.folder_edit, self.gv_combo, self.prerelease_check,
-                  self.select_all_btn, self.select_none_btn, self.backup_check, self.table):
+                  self.backup_check, self.table):
             w.setEnabled(not busy)
+        for w in (self.select_all_btn, self.select_none_btn):
+            w.setEnabled(not busy and bool(self.mods))
         self.add_btn.setEnabled(not busy and bool(self._checked_gv))
         self.import_btn.setEnabled(not busy)
         self.export_btn.setEnabled(not busy and bool(self.mods))
@@ -241,7 +244,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         colors = theme.apply(QApplication.instance(), self.theme_name)
         self.legend_label.setText(
             f"<span style='color:{colors['dep_mark']}'>■</span> 필요한 모드&nbsp;&nbsp;"
-            f"<span style='color:{colors['user_mark']}'>■</span> 이 모드를 쓰는 모드")
+            f"<span style='color:{colors['user_mark']}'>■</span> 사용하는 모드")
         self.table.set_theme_colors(colors)
         # 버튼에는 '바꿀 대상' 테마를 표시
         self.theme_btn.setText("라이트 모드" if self.theme_name == "dark" else "다크 모드")
@@ -252,11 +255,11 @@ class MainWindow(ThreadRunner, QMainWindow):
         그때 필요한 너비로 시작해서, 사용 중에 창이 저절로 넓어지지 않게 합니다."""
         worst = [
             (self.summary_label, "  ·  ".join(
-                f"{k} 999" for k in ("전체", "업데이트", "최신", "호환 없음", "미등록"))),
+                f"{k} 999" for k in ("전체", "업데이트", "버전 변경", "최신", "호환 없음", "미등록"))),
             (self.delete_btn, "모드 삭제 (999)"),
             (self.deps_btn, "의존 모드 설치 (999)"),
             (self.update_btn, "선택 항목 업데이트 (999)"),
-            (self.checked_version_label, "확인 버전: 88.88.88 (Alpha / Beta 포함)"),
+            (self.checked_version_label, "확인한 버전: 88.88.88 (Alpha / Beta 포함)"),
             (self.theme_btn, max("라이트 모드", "다크 모드", key=len)),
         ]
         saved = [(w, w.text()) for w, _ in worst]
@@ -282,8 +285,10 @@ class MainWindow(ThreadRunner, QMainWindow):
         counts = {s: 0 for s in Status}
         for m in self.mods:
             counts[m.status] += 1
-        parts = [f"전체 {len(self.mods)}", f"업데이트 {counts[Status.OUTDATED]}",
-                 f"최신 {counts[Status.UP_TO_DATE]}"]
+        parts = [f"전체 {len(self.mods)}", f"업데이트 {counts[Status.OUTDATED]}"]
+        if counts[Status.CHANGE]:
+            parts.append(f"버전 변경 {counts[Status.CHANGE]}")
+        parts.append(f"최신 {counts[Status.UP_TO_DATE]}")
         if counts[Status.INCOMPATIBLE]:
             parts.append(f"호환 없음 {counts[Status.INCOMPATIBLE]}")
         if counts[Status.UNKNOWN]:
@@ -293,6 +298,7 @@ class MainWindow(ThreadRunner, QMainWindow):
     # ================================================================ 게임 버전 목록
     def _on_tags(self, releases: list[str]):
         self.releases = releases
+        self.status_label.setToolTip("")
         if not releases:
             return
         self.gv_combo.clear()
@@ -302,11 +308,12 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.gv_combo.setCurrentIndex(max(0, self.gv_combo.findData(self.settings.game_version)))
 
     def _on_tags_failed(self, msg: str):
-        self.status_label.setText(f"게임 버전 목록을 불러오지 못했습니다: {msg}")
+        self.status_label.setText("게임 버전 목록을 불러오지 못했습니다. ‘업데이트 확인’을 누르면 다시 시도합니다.")
+        self.status_label.setToolTip(msg)
 
     # ================================================================ 폴더
     def _browse(self):
-        path = QFileDialog.getExistingDirectory(self, "mods 폴더 선택", str(self.folder))
+        path = QFileDialog.getExistingDirectory(self, "모드 폴더 선택", str(self.folder))
         if path and Path(path) != self.folder:
             self.folder_edit.setText(str(Path(path)))
             self._save_settings()
@@ -318,7 +325,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.table.set_placeholder(EMPTY_HINT)
         self.table.set_mods([], self.dep_index)
         self._update_summary()
-        self.checked_version_label.setText("확인 버전: —")
+        self.checked_version_label.setText("확인한 버전: —")
         self._set_busy(False, "폴더를 바꿨습니다. ‘업데이트 확인’을 누르세요.")
 
     def _warn_no_folder(self):
@@ -337,7 +344,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             return
         self._save_settings()
         self._scan_prerelease = self.prerelease_check.isChecked()
-        self._set_busy(True, "검사 시작…")
+        self._set_busy(True, "업데이트 확인 시작…")
         self.table.set_placeholder("모드를 확인하는 중…")
         worker = ScanWorker(self.folder, LOADER, self.gv_combo.currentData(),
                             self.releases, self._scan_prerelease)
@@ -353,9 +360,9 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.status_label.setText(text)
 
     def _on_scan_failed(self, msg: str):
-        self._set_busy(False, "검사 실패")
+        self._set_busy(False, "업데이트 확인 실패")
         self.table.set_placeholder(EMPTY_HINT)
-        QMessageBox.critical(self, "오류", msg)
+        QMessageBox.critical(self, "업데이트 확인 실패", msg)
 
     def _on_scan_done(self, mods: list[LocalMod], game_version: str, projects: dict):
         self.mods = mods
@@ -367,16 +374,18 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.table.set_mods(mods, self.dep_index)
         self._update_summary()
         self._set_busy(False)
+        if not self.releases:  # 시작할 때 버전 목록을 못 받았으면(인터넷 끊김 등) 다시 받기
+            self._start(TagsWorker(), done=self._on_tags, failed=self._on_tags_failed)
 
         suffix = " (Alpha / Beta 포함)" if game_version and self._scan_prerelease else ""
-        self.checked_version_label.setText(f"확인 버전: {game_version or '—'}{suffix}")
+        self.checked_version_label.setText(f"확인한 버전: {game_version or '—'}{suffix}")
         if not mods:
             self.status_label.setText("이 폴더에 .jar 파일이 없습니다.")
             return
         if game_version:
-            self.status_label.setText(f"검사 완료 · {datetime.now():%H:%M:%S}")
+            self.status_label.setText(f"업데이트 확인 완료 · {datetime.now():%H:%M:%S}")
         else:
-            self.status_label.setText("게임 버전을 감지하지 못했습니다. 직접 선택 후 다시 확인하세요.")
+            self.status_label.setText("게임 버전을 알아내지 못했습니다. 게임 버전을 직접 선택하고 다시 확인하세요.")
 
         urls = {m.project_id: m.project["icon_url"] for m in mods
                 if m.project and m.project.get("icon_url") and not self.table.has_icon(m.project_id)}
@@ -472,16 +481,20 @@ class MainWindow(ThreadRunner, QMainWindow):
         self._set_busy(True, "모드 목록 저장 중…")
         self._start(TaskWorker(partial(export_pack, Path(path), dialog.name, dialog.game_version,
                                        self.mods, dialog.include_unregistered)),
-                    done=self._on_export_done, failed=self._on_pack_failed)
+                    done=self._on_export_done, failed=self._on_export_failed)
 
     def _on_export_done(self, path: Path):
         self._set_busy(False, f"목록 내보내기 완료 · {path.name}")
         show_with_folder(self, "목록 내보내기", f"{self._exported_count}개 모드의 목록을 저장했습니다.\n\n{path.name}",
                          path.parent, "폴더 열기")
 
-    def _on_pack_failed(self, msg: str):
-        self._set_busy(False, "모드 목록 작업 실패")
-        QMessageBox.critical(self, "오류", msg)
+    def _on_export_failed(self, msg: str):
+        self._set_busy(False, "목록 내보내기 실패")
+        QMessageBox.critical(self, "목록 내보내기 실패", msg)
+
+    def _on_import_failed(self, msg: str):
+        self._set_busy(False, "목록 가져오기 실패")
+        QMessageBox.critical(self, "목록 가져오기 실패", msg)
 
     def _import_pack(self):
         if self._busy:
@@ -495,7 +508,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             return
         self._set_busy(True, "모드 목록을 확인하는 중…")
         self._start(TaskWorker(partial(plan_import, Path(path), self.folder)),
-                    done=self._on_import_planned, failed=self._on_pack_failed)
+                    done=self._on_import_planned, failed=self._on_import_failed)
 
     def _on_import_planned(self, plan: ImportPlan):
         self._set_busy(False, "모드 목록 확인 완료")

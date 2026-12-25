@@ -4,11 +4,11 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
 from .links import NameTipMixin
-from .mods import LocalMod, primary_file
+from .mods import LocalMod, Status, primary_file
 from .ui_common import ICON_SIZE
 
 MAX_ROWS = 10  # 이보다 많으면 스크롤
@@ -53,6 +53,14 @@ class UpdateDialog(QDialog):
         table.setFixedHeight(header.sizeHint().height() + table.sizeHintForRow(0) * rows
                              + 2 * table.frameWidth() + 2)
         lay.addWidget(table)
+
+        if lower := sum(m.status is Status.CHANGE for m in mods):
+            box = QFrame(objectName="warnBox")
+            box_lay = QVBoxLayout(box)
+            box_lay.setContentsMargins(12, 10, 12, 10)
+            box_lay.addWidget(QLabel(f"⚠ {lower}개 모드는 지금보다 낮은 게임 버전용으로 바뀝니다.\n"
+                                     "‘게임 버전’을 맞게 선택했는지 확인하세요.", objectName="warn"))
+            lay.addWidget(box)
 
         lay.addSpacing(2)
         lay.addWidget(QLabel("게임이 실행 중이면 먼저 종료하세요.\n"

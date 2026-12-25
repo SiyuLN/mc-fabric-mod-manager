@@ -28,7 +28,7 @@ ROLE_PID = Qt.UserRole        # 검색 결과(최상위) 항목의 project_id
 ROLE_NODE = Qt.UserRole + 1   # 의존 모드 항목의 PlanNode / 최상위 항목의 해석 결과
 ROLE_SAVED = Qt.UserRole + 2  # 비활성 동안 빈 체크박스로 보여 줄 때 기억해 둔 원래 체크 상태
 KIND_TEXT = {"required": "필수 의존 모드", "optional": "선택 의존 모드",
-             "incompatible": "함께 쓰면 안 되는 모드"}
+             "incompatible": "함께 쓸 수 없는 모드"}
 PAGE_SIZE = 20
 CHILD_ICON_SIZE = 20  # 하위 의존 모드 아이콘 (직접 고른 모드와 구분되게 조금 작게)
 IDLE_TEXT = "—"  # 체크하지 않아 아직 설치할 버전을 확인하지 않은 항목 (메인 테이블의 "값 없음"과 같은 기호)
@@ -86,7 +86,7 @@ class AddModDialog(ThreadRunner, QDialog):
         lay.addWidget(QLabel(basis, objectName="muted"))
 
         row = QHBoxLayout()
-        self.query_edit = QLineEdit(placeholderText="모드 이름으로 검색 (비우고 검색하면 인기 모드)",
+        self.query_edit = QLineEdit(placeholderText="모드 이름으로 검색 (비워 두면 인기 모드)",
                                     clearButtonEnabled=True)
         self.query_edit.returnPressed.connect(self._search)
         self.search_btn = QPushButton("검색", objectName="primary")
@@ -118,9 +118,9 @@ class AddModDialog(ThreadRunner, QDialog):
 
         more_row = QHBoxLayout()
         self.hint_label = QLabel(
-            "필수 의존 모드는 빨강(체크된 상태), 선택 의존 모드는 주황(해제된 상태)으로 시작합니다."
+            "빨간색은 필수 의존 모드(미리 체크됨), 주황색은 선택 의존 모드입니다."
             if self.preset is not None else
-            "모드를 체크하면 필요한 의존 모드를 함께 보여 줍니다. 필수 의존 모드는 자동으로 체크됩니다.",
+            "모드를 체크하면 의존 모드도 함께 표시됩니다. 필수 의존 모드는 자동으로 체크됩니다.",
             objectName="muted")
         self.more_btn = QPushButton("더 보기", objectName="small")
         self.more_btn.clicked.connect(lambda: self._search(more=True))
@@ -172,24 +172,27 @@ class AddModDialog(ThreadRunner, QDialog):
     def _search(self, more: bool = False):
         if self._busy:
             return
-        self._offset = self._offset + PAGE_SIZE if more else 0
+        offset = self._offset + PAGE_SIZE if more else 0
         if not more:
             self.tree.clear()
         self.search_btn.setEnabled(False)
         self.more_btn.setEnabled(False)
         self.status_label.setText("검색 중…")
         self._start(SearchWorker(self.query_edit.text().strip(), LOADER, self.game_version,
-                                 self._offset, PAGE_SIZE),
+                                 offset, PAGE_SIZE),
                     done=self._on_search_done, failed=self._on_search_failed)
 
     def _on_search_failed(self, msg: str):
         self.search_btn.setEnabled(True)
         self.more_btn.setEnabled(True)
-        self.status_label.setText(f"검색 실패: {msg}")
+        if not self.tree.topLevelItemCount():  # 새 검색이 실패하면 이어서 볼 결과가 없음
+            self.more_btn.hide()
+        self.status_label.setText(f"검색 실패: {msg.splitlines()[0] if msg else ''}")
 
     def _on_search_done(self, hits: list, total: int, offset: int):
         self.search_btn.setEnabled(True)
         self.more_btn.setEnabled(True)
+        self._offset = offset  # 성공했을 때만 넘어가야 실패 후 '더 보기'가 페이지를 건너뛰지 않음
         with self._quiet():
             for hit in hits:
                 self.tree.addTopLevelItem(self._hit_item(hit))
@@ -382,7 +385,7 @@ class AddModDialog(ThreadRunner, QDialog):
             it.setForeground(self.COL_INFO, QColor(self.colors["warn" if child.kind == "incompatible" else "muted"]))
             if child.kind == "incompatible":
                 it.setFlags(Qt.ItemIsEnabled)
-                self._set_state(it, "⚠ 설치되어 있음 — 충돌", "warn")
+                self._set_state(it, "⚠ 설치됨 — 충돌", "warn")
             elif child.installed:
                 it.setFlags(Qt.ItemIsEnabled)
                 self._set_state(it, "설치됨", "muted")

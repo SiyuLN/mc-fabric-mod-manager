@@ -9,11 +9,12 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
 )
 
-from .dependencies import DependencyIndex
+from .dependencies import DependencyIndex, VersionIssue
 from .links import LinkMixin
 from .modrinth_api import project_page_url
 from .mods import LocalMod, Status, primary_file
 from .ui_common import ICON_SIZE, prerelease_only_tip, rounded_icon
+from .versions import describe
 
 STATUS_LABEL = {
     Status.OUTDATED: "↑  업데이트 가능",
@@ -40,6 +41,15 @@ def duplicate_tooltip(mod: LocalMod) -> str:
             "하나만 남기고 삭제하세요. 정리한 뒤에 업데이트할 수 있습니다.")
 
 
+def _issue_text(issue: VersionIssue) -> str:
+    wanted = describe(issue.conditions)
+    if not issue.breaks:
+        text = f"{wanted} 필요"
+    else:
+        text = f"{wanted} 버전과 함께 쓸 수 없음" if wanted else "함께 쓸 수 없음"
+    return f"{issue.other.title} — {text} (현재 {issue.other.info.version.partition('+')[0]})"
+
+
 def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | None = None) -> str:
     """마우스를 올리면 나오는 설명 (HTML). 미설치 의존 모드는 색으로 구분(필수 빨강, 선택 주황)."""
     colors = colors or {}
@@ -50,6 +60,9 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
         color = colors.get(color_key) if color_key else None
         return f"<span style='color:{color}'>{line}</span>" if color else line
 
+    if issues := index.version_issues(mod):
+        lines.append("버전이 맞지 않는 모드 (게임이 실행되지 않을 수 있음)")
+        lines += [entry(_issue_text(i), DEPS_WARN) for i in issues]
     if needs := index.needs(mod):
         lines.append("이 모드에 필요한 모드")
         for d in needs:
@@ -246,9 +259,12 @@ class ModTable(LinkMixin, QTableWidget):
             parts.append(f"필요 {len(needs)}")
         if users := index.users(mod):
             parts.append(f"사용처 {len(users)}")
-        # 글자는 개수만, 문제는 색으로 구분 (자세한 내용은 마우스를 올리면 나오는 설명에)
-        if index.missing_required(mod) or index.conflicts(mod):
-            level = DEPS_WARN    # 필수 의존 모드 없음 / 충돌: 빨강
+        # 충돌이 아니면 글자는 개수만, 문제는 색으로 구분 (자세한 내용은 마우스를 올리면 나오는 설명에)
+        if index.has_conflict(mod):
+            parts = ["⚠  충돌"]
+            level = DEPS_WARN
+        elif index.missing_required(mod):
+            level = DEPS_WARN    # 필수 의존 모드 없음: 빨강
         elif index.missing_optional(mod):
             level = DEPS_NOTICE  # 선택 의존 모드만 미설치: 주황
         else:
@@ -288,6 +304,7 @@ class ModTable(LinkMixin, QTableWidget):
     def set_outdated_only(self, enabled: bool) -> None:
         self._outdated_only = enabled
         self._apply_filter()
+        self._on_row_selection()  # 숨긴 행은 선택에서 빠지므로 삭제 버튼과 색 표시도 맞춤
 
     def _apply_filter(self) -> None:
         for r in range(self.rowCount()):

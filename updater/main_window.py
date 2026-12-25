@@ -411,7 +411,9 @@ class MainWindow(ThreadRunner, QMainWindow):
             self.status_label.setText("이 폴더에 .jar 파일이 없습니다.")
             return
         if game_version:
-            self.status_label.setText(f"업데이트 확인 완료 · {datetime.now():%H:%M:%S}")
+            conflicts = sum(self.dep_index.has_conflict(m) for m in mods)
+            self.status_label.setText(f"업데이트 확인 완료 · {datetime.now():%H:%M:%S}"
+                                      + (f" · 충돌하는 모드 {conflicts}개" if conflicts else ""))
         else:
             self.status_label.setText("게임 버전을 알아내지 못했습니다. 게임 버전을 직접 선택하고 다시 확인하세요.")
 
@@ -570,5 +572,7 @@ class MainWindow(ThreadRunner, QMainWindow):
     # ================================================================ 종료
     def closeEvent(self, event):
         self._save_settings()
+        self.settings.sync()
+        self.hide()  # 진행 중인 작업이 멈출 때까지 기다리는 동안 멈춘 창이 보이지 않게
         self._stop_threads(wait_ms=5000)
         super().closeEvent(event)

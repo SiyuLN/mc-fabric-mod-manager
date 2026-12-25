@@ -7,10 +7,11 @@ import re
 import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from . import modrinth_api as api
 from .modrinth_api import ByteProgress, ModrinthError
@@ -31,6 +32,7 @@ class Status(Enum):
 class Dependency:
     project_id: str
     kind: str  # "required" | "optional" | "incompatible"
+    version_id: str | None = None  # 제작자가 지정한 버전 (대부분은 지정하지 않음)
 
 
 def primary_file(version: dict | None) -> dict | None:
@@ -44,11 +46,23 @@ def version_types(include_prerelease: bool) -> list[str]:
     return ["release", "beta", "alpha"] if include_prerelease else ["release"]
 
 
-def pick_version(versions: list[dict], include_prerelease: bool) -> dict | None:
-    """허용된 종류(Release / Alpha·Beta) 중 가장 최근 버전."""
+def pick_version(versions: list[dict], include_prerelease: bool, wanted_id: str | None = None) -> dict | None:
+    """허용된 종류(Release / Alpha·Beta) 중 지정한 버전(wanted_id). 없으면 가장 최근 버전."""
     allowed = set(version_types(include_prerelease))
     candidates = [v for v in versions if v.get("version_type") in allowed]
+    if wanted := next((v for v in candidates if v["id"] == wanted_id), None):
+        return wanted
     return max(candidates, key=lambda v: v.get("date_published", ""), default=None)
+
+
+@dataclass(frozen=True)
+class ModInfo:
+    """.jar 안 fabric.mod.json에서 읽은 정보. 게임(Fabric)은 이 값으로 모드와 버전을 구분합니다."""
+    id: str
+    version: str = ""
+    provides: tuple[str, ...] = ()  # 이 모드가 대신할 수 있는 다른 id
+    depends: dict[str, list[str]] = field(default_factory=dict)  # id -> 필요한 버전 조건 (하나만 만족하면 됨)
+    breaks: dict[str, list[str]] = field(default_factory=dict)   # id -> 함께 쓸 수 없는 버전 조건
 
 
 @dataclass
@@ -61,8 +75,12 @@ class LocalMod:
     dependencies: list[Dependency] = field(default_factory=list)  # 설치된 버전의 의존 모드
     lower_game: bool = False      # 선택한 게임 버전이 설치된 파일이 지원하는 버전보다 낮은지
     prerelease_only: bool = False  # 선택한 게임 버전용으로 Alpha / Beta만 있음 (정식 버전만 볼 때)
-    mod_id: str | None = None     # .jar 안 fabric.mod.json의 id
+    info: ModInfo | None = None   # .jar 안 fabric.mod.json의 정보
     copies: list[LocalMod] = field(default_factory=list, repr=False, compare=False)  # 같은 모드의 다른 파일들
+
+    @property
+    def mod_id(self) -> str | None:
+        return self.info.id if self.info else None
 
     @property
     def project_id(self) -> str | None:
@@ -114,7 +132,7 @@ def scan_folder(folder: Path, progress: ScanProgress | None = None) -> list[Loca
         if progress:
             progress(i, len(jars), path.name)
         try:
-            mods.append(LocalMod(path=path, sha1=sha1_of(path), mod_id=read_mod_id(path)))
+            mods.append(LocalMod(path=path, sha1=sha1_of(path), info=read_mod_info(path)))
         except OSError as e:
             raise ModrinthError(f"파일을 읽지 못했습니다: {path.name}\n"
                                 "다른 프로그램이 사용 중인지 확인하고 다시 시도하세요.") from e
@@ -122,15 +140,30 @@ def scan_folder(folder: Path, progress: ScanProgress | None = None) -> list[Loca
     return mods
 
 
-def read_mod_id(path: Path) -> str | None:
-    """Fabric이 모드를 구분하는 id. 읽을 수 없으면 None."""
+def read_mod_info(path: Path) -> ModInfo | None:
+    """fabric.mod.json의 정보. 읽을 수 없으면 None."""
     try:
         with zipfile.ZipFile(path) as z:
             # 설명에 줄바꿈이 그대로 들어간 파일도 있어 strict=False
-            mod_id = json.loads(z.read("fabric.mod.json").decode("utf-8-sig"), strict=False)["id"]
-        return mod_id if isinstance(mod_id, str) else None
+            data = json.loads(z.read("fabric.mod.json").decode("utf-8-sig"), strict=False)
+        if not isinstance(data["id"], str):
+            return None
+        provides = data.get("provides")
+        return ModInfo(data["id"], str(data.get("version", "")),
+                       tuple(p for p in provides if isinstance(p, str)) if isinstance(provides, list) else (),
+                       _conditions(data.get("depends")), _conditions(data.get("breaks")))
     except (OSError, zipfile.BadZipFile, KeyError, ValueError, TypeError, RuntimeError, NotImplementedError):
         return None
+
+
+def _conditions(raw: object) -> dict[str, list[str]]:
+    """{"id": "조건"} 또는 {"id": ["조건", …]} → {"id": ["조건", …]} (형식이 다른 항목은 무시)"""
+    out = {}
+    for mod_id, value in raw.items() if isinstance(raw, dict) else ():
+        values = [value] if isinstance(value, str) else value
+        if isinstance(values, list) and values and all(isinstance(v, str) for v in values):
+            out[mod_id] = values
+    return out
 
 
 def _mark_copies(mods: list[LocalMod]) -> None:
@@ -296,26 +329,59 @@ def apply_update(mod: LocalMod, backup_dir: Path | None,
         raise ModrinthError(f"같은 이름의 파일이 이미 있습니다: {target.name}")
     tmp = _download_part(file, target, progress_cb)
     try:
-        remove_mod(mod, backup_dir)
-    except ModrinthError:
+        replace_mods([mod], tmp, target, backup_dir)
+    finally:
         tmp.unlink(missing_ok=True)
-        raise
-    tmp.replace(target)
     return target
+
+
+def replace_mods(old: list[LocalMod], tmp: Path, target: Path, backup_dir: Path | None) -> None:
+    """기존 파일을 치우고 받아 둔 새 파일(tmp)을 넣습니다. 도중에 실패하면 기존 파일을 제자리로 되돌립니다."""
+    moved: list[tuple[Path, Path]] = []  # (원래 위치, 옮긴 위치)
+    try:
+        with _file_errors():
+            for m in old:
+                if backup_dir:
+                    moved.append((m.path, _move_to_backup(m.path, backup_dir)))
+                else:  # 새 파일을 넣을 때까지는 지우지 않고 이름만 바꿔 둠
+                    moved.append((m.path, m.path.replace(m.path.with_name(m.path.name + ".mod-manager-old"))))
+            tmp.replace(target)
+    except ModrinthError:
+        for path, aside in reversed(moved):
+            aside.replace(path)
+        if backup_dir:
+            _remove_if_empty(backup_dir)
+        raise
+    if not backup_dir:
+        for _, aside in moved:
+            with suppress(OSError):  # 교체는 끝났으므로 실패로 알리지 않음
+                aside.unlink()
 
 
 def remove_mod(mod: LocalMod, backup_dir: Path | None) -> None:
     """백업 폴더로 옮기거나(backup_dir 지정 시) 삭제."""
-    try:
+    with _file_errors():
         if backup_dir:
             _move_to_backup(mod.path, backup_dir)
         else:
             mod.path.unlink()
+
+
+@contextmanager
+def _file_errors() -> Iterator[None]:
+    """모드 파일을 옮기거나 지울 때의 오류를 안내 문구로 바꿈."""
+    try:
+        yield
     except FileNotFoundError as e:
         raise ModrinthError("파일을 찾을 수 없습니다. 이미 삭제되었거나 이름이 바뀌었습니다.") from e
     except OSError as e:
         raise ModrinthError("파일을 옮기거나 지우지 못했습니다. 게임이 실행 중이면 종료하고 다시 시도하세요. "
                             f"({e.strerror or e})") from e
+
+
+def _remove_if_empty(folder: Path) -> None:
+    if folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()
 
 
 def _move_to_backup(path: Path, backup_dir: Path) -> Path:
@@ -328,7 +394,6 @@ def _move_to_backup(path: Path, backup_dir: Path) -> Path:
     try:
         path.rename(dest)  # 같은 드라이브 안이라 이름만 바뀜. 사용 중인 파일이면 복사본을 남기지 않고 실패
     except OSError:
-        if not any(backup_dir.iterdir()):  # 아무것도 옮기지 못했으면 빈 백업 폴더를 남기지 않음
-            backup_dir.rmdir()
+        _remove_if_empty(backup_dir)  # 아무것도 옮기지 못했으면 빈 백업 폴더를 남기지 않음
         raise
     return dest

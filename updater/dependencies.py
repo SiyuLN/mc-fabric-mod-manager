@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import modrinth_api as api
 from .mods import Dependency, LocalMod
+from .versions import matches
 
 DEPENDENCY_KINDS = ("required", "optional", "incompatible")  # "embedded"(내장)는 무시
 USES = ("required", "optional")
@@ -46,7 +47,7 @@ def version_dependencies(version: dict, version_to_project: dict[str, str] | Non
         if kind not in DEPENDENCY_KINDS or not pid or pid == version.get("project_id") or pid in seen:
             continue
         seen.add(pid)
-        out.append(Dependency(pid, kind))
+        out.append(Dependency(pid, kind, d.get("version_id")))
     return out
 
 
@@ -66,6 +67,7 @@ class MissingDependency:
     required_by: list[str] = field(default_factory=list)  # 이 모드를 필수로 쓰는 설치된 모드 이름
     optional_by: list[str] = field(default_factory=list)  # 이 모드를 선택으로 쓰는 설치된 모드 이름
     project: dict | None = None                           # Modrinth 프로젝트 정보 (아이콘 등, 없을 수 있음)
+    version_id: str | None = None                         # 이 모드를 쓰는 모드가 지정한 버전 (필수로 쓰는 쪽 우선)
 
     @property
     def kind(self) -> str:
@@ -76,6 +78,14 @@ class MissingDependency:
     def users(self) -> list[str]:
         """필수로 쓰는 모드 먼저."""
         return [*self.required_by, *self.optional_by]
+
+
+@dataclass
+class VersionIssue:
+    """설치된 버전이 .jar에 적힌 조건과 맞지 않는 모드. 이대로면 게임이 실행되지 않습니다."""
+    other: LocalMod
+    conditions: list[str]
+    breaks: bool  # True = 이 조건의 버전과는 함께 쓸 수 없음, False = 이 조건의 버전이 필요함
 
 
 class DependencyIndex:
@@ -89,6 +99,10 @@ class DependencyIndex:
         for m in mods:
             if m.project_id:
                 self.installed.setdefault(m.project_id, m)
+        self._by_mod_id: dict[str, list[LocalMod]] = {}
+        for m in mods:
+            for mod_id in {m.info.id, *m.info.provides} if m.info else ():
+                self._by_mod_id.setdefault(mod_id, []).append(m)
         self._users: dict[str, list[tuple[LocalMod, str]]] = {}
         for m in mods:
             for d in m.dependencies:
@@ -121,21 +135,36 @@ class DependencyIndex:
     def missing_dependencies(self, mods: list[LocalMod]) -> list[MissingDependency]:
         """mods가 필요로 하는데 설치되지 않은 의존 모드들. 필수 먼저, 그다음 이름순."""
         found: dict[str, MissingDependency] = {}
-        for m in mods:
+        for kind, m in ((k, m) for k in USES for m in mods):  # 필수 먼저
             for d in self.needs(m):
-                if self.is_installed(d.project_id):
+                if d.kind != kind or self.is_installed(d.project_id):
                     continue
                 dep = found.setdefault(d.project_id, MissingDependency(
                     d.project_id, self.title(d.project_id), project=self._projects.get(d.project_id)))
                 names = dep.required_by if d.kind == "required" else dep.optional_by
                 if m.title not in names:
                     names.append(m.title)
+                dep.version_id = dep.version_id or d.version_id
         return sorted(found.values(), key=lambda x: (x.kind != "required", x.title.lower()))
 
     def conflicts(self, mod: LocalMod) -> list[str]:
         """함께 쓰면 안 되는데 설치되어 있는 모드."""
         return [d.project_id for d in mod.dependencies
                 if d.kind == "incompatible" and self.is_installed(d.project_id)]
+
+    def version_issues(self, mod: LocalMod) -> list[VersionIssue]:
+        """설치되어 있지만 버전이 맞지 않는 모드들. Modrinth 정보가 아니라 .jar에 적힌 조건으로 판단합니다.
+        같은 모드가 여러 개면 모두 맞지 않을 때만, 조건을 해석할 수 없으면 넣지 않습니다."""
+        issues = []
+        for conditions, breaks in ((mod.info.depends, False), (mod.info.breaks, True)) if mod.info else ():
+            for mod_id, wanted in conditions.items():
+                others = [m for m in self._by_mod_id.get(mod_id, []) if m.mod_id != mod.mod_id]
+                if others and all(matches(m.info.version, wanted) is breaks for m in others):
+                    issues.append(VersionIssue(others[0], wanted, breaks))
+        return issues
+
+    def has_conflict(self, mod: LocalMod) -> bool:
+        return bool(self.conflicts(mod) or self.version_issues(mod))
 
     def users(self, mod: LocalMod) -> list[tuple[LocalMod, str]]:
         """이 모드를 의존 모드로 쓰는 설치된 모드들과 그 종류."""

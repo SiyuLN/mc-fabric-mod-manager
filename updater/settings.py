@@ -12,6 +12,10 @@ class AppSettings:
     def __init__(self):
         self._s = QSettings("MinecraftModUpdater", "MinecraftModUpdater")
 
+    def sync(self) -> None:
+        """바로 저장 (프로그램을 끝내기 직전에)."""
+        self._s.sync()
+
     @property
     def folder(self) -> Path:
         return Path(self._s.value("folder", str(default_mods_folder())))

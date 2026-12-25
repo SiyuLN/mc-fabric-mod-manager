@@ -20,6 +20,8 @@ class PlanNode:
     installed: bool = False
     prerelease_only: bool = False  # 정식 버전은 없고 Alpha / Beta만 있음
     children: list["PlanNode"] = field(default_factory=list)
+    wanted_id: str | None = None  # 이 모드를 쓰는 모드가 지정한 버전
+    pinned: bool = False          # 지정한 버전을 골라서 최신 버전과 다름
 
     @property
     def project_id(self) -> str:
@@ -39,6 +41,7 @@ class Resolver:
 
     - 필수 의존 모드는 끝까지(MAX_DEPTH) 따라갑니다.
     - 선택 의존 모드는 사용자가 고른 모드(root)의 것만 보여 줍니다.
+    - 의존 모드의 버전이 지정되어 있으면 최신 버전 대신 그 버전을 고릅니다. (최신 버전과는 안 맞을 수 있음)
     - 함께 쓰면 안 되는 모드는 이미 설치된 경우에만 경고용으로 넣습니다.
     """
 
@@ -49,14 +52,13 @@ class Resolver:
         self.include_prerelease = include_prerelease
         self.installed = installed_project_ids
         self._projects: dict[str, dict] = {}
-        self._versions: dict[str, dict | None] = {}
-        self._prerelease_only: set[str] = set()
+        self._versions: dict[str, list[dict]] = {}  # project_id -> 게임 버전 / 로더에 맞는 버전들
 
-    def resolve(self, project_id: str) -> PlanNode:
+    def resolve(self, project_id: str, wanted_id: str | None = None) -> PlanNode:
         project = self._get_projects([project_id]).get(project_id)
         if not project:
             raise api.ModrinthError("Modrinth에서 모드 정보를 찾을 수 없습니다.")
-        root = PlanNode(project, "root", installed=project_id in self.installed)
+        root = PlanNode(project, "root", installed=project_id in self.installed, wanted_id=wanted_id)
         # 한 단계씩 내려가며, 같은 단계에 필요한 정보는 한꺼번에 받습니다. (노드, 상위 모드들)
         level: list[tuple[PlanNode, frozenset[str]]] = [(root, frozenset())]
         for depth in range(MAX_DEPTH + 1):
@@ -65,8 +67,7 @@ class Resolver:
                 break
             self._load_versions({n.project_id for n, _ in level})
             for node, _ in level:
-                node.version = self._versions[node.project_id]
-                node.prerelease_only = node.project_id in self._prerelease_only
+                self._choose_version(node)
             level = [(n, up) for n, up in level if n.version]
             if depth < MAX_DEPTH:
                 level = self._add_children(level)
@@ -82,7 +83,7 @@ class Resolver:
         children = []
         for node, ancestors, d in wanted:
             if project := projects.get(d.project_id):
-                child = PlanNode(project, d.kind, installed=d.project_id in self.installed)
+                child = PlanNode(project, d.kind, installed=d.project_id in self.installed, wanted_id=d.version_id)
                 node.children.append(child)
                 children.append((child, ancestors))
         return children
@@ -98,17 +99,21 @@ class Resolver:
                 or (dep.kind == "optional" and node.kind == "root")
                 or (dep.kind == "incompatible" and installed))
 
+    def _choose_version(self, node: PlanNode) -> None:
+        versions = self._versions[node.project_id]
+        latest = pick_version(versions, self.include_prerelease)
+        node.version = pick_version(versions, self.include_prerelease, node.wanted_id)
+        node.pinned = node.version is not latest
+        node.prerelease_only = bool(versions) and not node.version
+
     def _load_versions(self, ids: set[str]) -> None:
-        """설치할 버전을 동시에 조회."""
+        """버전 목록을 동시에 조회."""
         missing = [i for i in ids if i not in self._versions]
         if not missing:
             return
         with ThreadPoolExecutor(max_workers=MAX_REQUESTS) as pool:
             results = pool.map(lambda i: api.get_project_versions(i, [self.loader], [self.game_version]), missing)
-            for pid, versions in zip(missing, results):
-                self._versions[pid] = pick_version(versions, self.include_prerelease)
-                if versions and not self._versions[pid]:
-                    self._prerelease_only.add(pid)
+            self._versions.update(zip(missing, results))
 
     def _get_projects(self, ids: list[str]) -> dict[str, dict]:
         missing = [i for i in ids if i not in self._projects]

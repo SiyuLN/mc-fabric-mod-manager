@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from . import modrinth_api as api
 from .modrinth_api import ByteProgress, ModrinthError
-from .mods import LocalMod, remove_mod, scan_folder
+from .mods import LocalMod, replace_mods, scan_folder
 
 INDEX_NAME = "modrinth.index.json"
 LOADER_KEY = "fabric-loader"
@@ -237,10 +237,7 @@ def install_item(item: ImportItem, pack_path: Path, folder: Path, backup_dir: Pa
             _extract(pack_path, file, tmp)
         else:
             _download(file, tmp, progress_cb)
-        for m in item.replaces:
-            if m.path.exists():
-                remove_mod(m, backup_dir)
-        tmp.replace(target)
+        replace_mods([m for m in item.replaces if m.path.exists()], tmp, target, backup_dir)
     except OSError as e:
         raise ModrinthError(f"파일을 저장할 수 없습니다: {e}") from e
     finally:

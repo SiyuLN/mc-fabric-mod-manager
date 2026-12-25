@@ -179,12 +179,12 @@ class ResolveWorker(QThread):
     done = Signal(str, object)  # project_id, PlanNode
     failed = Signal(str, str)   # project_id, 오류
 
-    def __init__(self, resolver: Resolver, project_id: str):
+    def __init__(self, resolver: Resolver, project_id: str, wanted_id: str | None = None):
         super().__init__()
-        self.resolver, self.project_id = resolver, project_id
+        self.resolver, self.project_id, self.wanted_id = resolver, project_id, wanted_id
 
     def run(self):
         try:
-            self.done.emit(self.project_id, self.resolver.resolve(self.project_id))
+            self.done.emit(self.project_id, self.resolver.resolve(self.project_id, self.wanted_id))
         except Exception as e:
             self.failed.emit(self.project_id, str(e))

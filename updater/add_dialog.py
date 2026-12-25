@@ -64,6 +64,7 @@ class AddModDialog(ThreadRunner, QDialog):
         self._init_threads()
         self._resolved: dict[str, PlanNode] = {}   # project_id -> 설치 계획 (검색이 바뀌어도 유지)
         self._resolving: set[str] = set()
+        self._wanted = {d.project_id: d.version_id for d in preset or []}  # 사용하는 모드가 지정한 버전
         self._icons: dict[str, QIcon] = {}         # project_id -> 최상위 항목용 아이콘
         self._child_icons: dict[str, QIcon] = {}   # project_id -> 하위 의존 모드용 작은 아이콘
         self._offset = 0
@@ -287,10 +288,13 @@ class AddModDialog(ThreadRunner, QDialog):
         """체크 해제된(아직 설치할 버전을 확인하지 않은) 최상위 항목의 상태 칸."""
         self._set_state(item, IDLE_TEXT, "muted")
 
-    def _set_version(self, item: QTreeWidgetItem, version: dict):
+    def _set_version(self, item: QTreeWidgetItem, node: PlanNode):
         """설치할 버전 표시 + 마우스를 올리면 받을 파일 이름."""
-        file = primary_file(version)
-        self._set_state(item, version["version_number"], "text", file["filename"] if file else "")
+        file = primary_file(node.version)
+        tip = file["filename"] if file else ""
+        if node.pinned:
+            tip += "\n\n최신 버전은 아니지만, 이 모드를 사용하는 모드의 제작자가 지정한 버전입니다."
+        self._set_state(item, node.version["version_number"], "text", tip)
 
     def _set_unavailable(self, item: QTreeWidgetItem, node: PlanNode):
         if node.prerelease_only:
@@ -350,7 +354,7 @@ class AddModDialog(ThreadRunner, QDialog):
         if pid not in self._resolving:
             self._resolving.add(pid)
             resolver = Resolver(LOADER, self.game_version, self.include_prerelease, self.installed)
-            self._start(ResolveWorker(resolver, pid), done=self._on_resolved, failed=self._on_resolve_failed)
+            self._start(ResolveWorker(resolver, pid, self._wanted.get(pid)), done=self._on_resolved, failed=self._on_resolve_failed)
 
     def _top_item(self, project_id: str) -> QTreeWidgetItem | None:
         return next((it for it in self._top_items() if it.data(self.COL_NAME, ROLE_PID) == project_id), None)
@@ -386,7 +390,7 @@ class AddModDialog(ThreadRunner, QDialog):
             item.setFlags(Qt.ItemIsEnabled)
             self._set_unavailable(item, node)
         else:
-            self._set_version(item, node.version)
+            self._set_version(item, node)
             self._add_children(item, node)
             item.setExpanded(True)
             self._sync_children(item, True)
@@ -414,7 +418,7 @@ class AddModDialog(ThreadRunner, QDialog):
             else:
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 it.setCheckState(self.COL_NAME, Qt.Checked if child.kind == "required" else Qt.Unchecked)
-                self._set_version(it, child.version)
+                self._set_version(it, child)
             self._add_children(it, child)
             it.setExpanded(True)
 
@@ -461,7 +465,8 @@ class AddModDialog(ThreadRunner, QDialog):
                 return
             node: PlanNode | None = item.data(self.COL_NAME, ROLE_NODE)
             if node and node.installable:
-                plan.setdefault(node.project_id, (node.title, node.version))
+                if node.project_id not in plan or node.pinned:  # 같은 모드가 여러 번 나오면 지정된 버전으로
+                    plan[node.project_id] = (node.title, node.version)
             for i in range(item.childCount()):
                 walk(item.child(i))
 

@@ -34,11 +34,14 @@ class ThreadRunner:
             if not w.isRunning():
                 continue
             w.requestInterruption()
-            if wait_ms is not None:
-                w.wait(wait_ms)
-            else:
+            if wait_ms is None or not w.wait(wait_ms):
                 w.blockSignals(True)
                 _ORPHAN_THREADS.add(w)
+
+
+def has_running_threads() -> bool:
+    """창이 모두 닫힌 뒤에도 끝나지 않은 작업(응답 없는 서버를 기다리는 조회 등)이 있는지."""
+    return any(w.isRunning() for w in _ORPHAN_THREADS)
 
 
 class BatchProgressBar(QProgressBar):

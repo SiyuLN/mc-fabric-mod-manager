@@ -396,7 +396,7 @@ class MainWindow(ThreadRunner, QMainWindow):
                     file_progress=self.progress.set_bytes, done=self._on_update_done)
 
     def _confirm_update(self, mods: list[LocalMod]) -> bool:
-        return UpdateDialog(self, mods, self.backup_check.isChecked()).exec() == QDialog.Accepted
+        return UpdateDialog(self, mods, self.table.icons, self.backup_check.isChecked()).exec() == QDialog.Accepted
 
     def _on_update_progress(self, i: int, n: int, title: str):
         self.progress.set_item(i)

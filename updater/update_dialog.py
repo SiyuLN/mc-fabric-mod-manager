@@ -1,18 +1,20 @@
 """업데이트 확인 창: 모드 / 현재 버전 / 새 버전 표 + 취소·업데이트 버튼."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
-from .mods import LocalMod
+from .mods import LocalMod, primary_file
+from .ui_common import ICON_SIZE
 
 MAX_ROWS = 10  # 이보다 많으면 스크롤
 
 
 class UpdateDialog(QDialog):
-    def __init__(self, parent, mods: list[LocalMod], backup: bool):
+    def __init__(self, parent, mods: list[LocalMod], icons: dict[str, QIcon], backup: bool):
         super().__init__(parent)
         self.setWindowTitle("업데이트")
         self.setMinimumWidth(620)
@@ -24,12 +26,17 @@ class UpdateDialog(QDialog):
 
         table = QTreeWidget(rootIsDecorated=False, focusPolicy=Qt.NoFocus,
                             selectionMode=QTreeWidget.NoSelection, uniformRowHeights=True)
+        table.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         table.setHeaderLabels(["모드", "현재 버전", "새 버전"])
         for m in mods:
             item = QTreeWidgetItem([m.title, m.current_version or "—", m.latest_version or "—"])
+            item.setSizeHint(0, QSize(0, ICON_SIZE + 12))  # 아이콘이 없는 모드도 같은 높이
+            if icon := icons.get(m.project_id):
+                item.setIcon(0, icon)
             item.setToolTip(0, m.title)
             item.setToolTip(1, m.path.name)
-            item.setToolTip(2, m.latest_version or "")
+            if file := primary_file(m.latest):
+                item.setToolTip(2, file["filename"])
             table.addTopLevelItem(item)
         header = table.header()
         header.setStretchLastSection(False)

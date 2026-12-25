@@ -319,6 +319,11 @@ class ModTable(LinkMixin, QTableWidget):
         self.viewport().update()  # 체크박스 칸의 선택 배경도 다시 그리기
         self.highlight_changed.emit(highlighted)
 
+    @property
+    def icons(self) -> dict[str, QIcon]:
+        """받아 둔 아이콘: project_id -> 아이콘"""
+        return self._icons
+
     def has_icon(self, project_id: str) -> bool:
         return project_id in self._icons
 

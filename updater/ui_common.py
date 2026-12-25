@@ -95,7 +95,6 @@ def show_with_folder(parent: QWidget, title: str, message: str, folder: Path | N
     box.setTextFormat(Qt.PlainText)
     box.setEscapeButton(QMessageBox.Ok)  # 버튼이 둘이면 X / Esc로 닫히지 않으므로 '확인'을 닫기 버튼으로 지정
     open_btn = box.addButton(button, QMessageBox.ActionRole) if folder else None
-    box.setToolTip(str(folder) if folder else "")
     box.exec()
     if open_btn is not None and box.clickedButton() is open_btn:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))

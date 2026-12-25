@@ -365,7 +365,7 @@ class AddModDialog(ThreadRunner, QDialog):
         if pid not in self._resolving:
             self._resolving.add(pid)
             resolver = Resolver(LOADER, self.game_version, self.include_prerelease, self.installed)
-            self._start(ResolveWorker(resolver, pid, self._wanted.get(pid)), done=self._on_resolved, failed=self._on_resolve_failed)
+            self._start(ResolveWorker(resolver, pid, self._wanted.get(pid), self.index.mod_ids), done=self._on_resolved, failed=self._on_resolve_failed)
 
     def _top_item(self, project_id: str) -> QTreeWidgetItem | None:
         return next((it for it in self._top_items() if it.data(self.COL_NAME, ROLE_PID) == project_id), None)
@@ -400,6 +400,10 @@ class AddModDialog(ThreadRunner, QDialog):
             item.setCheckState(self.COL_NAME, Qt.Unchecked)
             item.setFlags(Qt.ItemIsEnabled)
             self._set_unavailable(item, node)
+        elif node.installed:  # 다른 파일(Modrinth에 없는 빌드 등)로 설치되어 있어 이제 알게 됨
+            item.setCheckState(self.COL_NAME, Qt.Unchecked)
+            item.setFlags(Qt.ItemIsUserCheckable)
+            self._set_state(item, "설치됨", "muted", "같은 모드가 다른 파일로 이미 설치되어 있습니다.")
         else:
             self._set_version(item, node)
             self._add_children(item, node)

@@ -10,12 +10,14 @@ import hashlib
 import json
 import zipfile
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import modrinth_api as api
+from .dependencies import DependencyIndex, VersionIssue
 from .modrinth_api import ByteProgress, ModrinthError
-from .mods import LocalMod, replace_mods, scan_folder, sha1_of
+from .mods import LocalMod, ModInfo, fetch_infos, read_mod_info, replace_mods, scan_folder, sha1_of
 
 INDEX_NAME = "modrinth.index.json"
 LOADER_KEY = "fabric-loader"
@@ -88,6 +90,7 @@ class PackFile:
     sha512: str = ""
     urls: list[str] = field(default_factory=list)
     member: str | None = None
+    info: ModInfo | None = None  # 목록 파일 안에 든 .jar의 정보
 
 
 @dataclass
@@ -155,8 +158,9 @@ def _read_pack(path: Path, z: zipfile.ZipFile) -> ModPack:
             if info.file_size > MAX_JAR_SIZE:
                 raise ModrinthError(f"파일이 너무 큽니다: {name}")
             with z.open(info) as src:
-                files[name.lower()] = PackFile(name, hashlib.file_digest(src, "sha1").hexdigest(),
-                                               member=info.filename)
+                sha1 = hashlib.file_digest(src, "sha1").hexdigest()
+                src.seek(0)
+                files[name.lower()] = PackFile(name, sha1, member=info.filename, info=read_mod_info(src))
     return ModPack(path, str(index["name"]), str(deps["minecraft"]), list(files.values()), skipped)
 
 
@@ -170,6 +174,7 @@ class ImportItem:
     project: dict | None = None
     installed: bool = False       # 똑같은 파일이 이미 있음
     replaces: list[LocalMod] = field(default_factory=list)  # 같은 모드의 다른 버전 / 같은 이름의 파일
+    info: ModInfo | None = None   # 설치할 파일의 fabric.mod.json (None = 알 수 없음)
 
     @property
     def title(self) -> str:
@@ -185,6 +190,18 @@ class ImportPlan:
     pack: ModPack
     items: list[ImportItem]
     others: list[LocalMod]        # 목록에 없는, 폴더에 이미 있던 모드 (그대로 둠)
+    folder: Path
+    local: list[LocalMod]         # 폴더에 있던 모든 모드
+
+    @cached_property
+    def _index(self) -> DependencyIndex:
+        return DependencyIndex(self.local, {})
+
+    def issues(self, chosen: list[ImportItem]) -> list[VersionIssue]:
+        """chosen을 설치(교체)하면 새로 생기는 버전 문제."""
+        added = [LocalMod(self.folder / i.file.filename, i.file.sha1, current=i.version, project=i.project,
+                          info=i.info, latest_info=i.info) for i in chosen]
+        return self._index.issues_if_added(added, {m.path for i in chosen for m in i.replaces})
 
     @property
     def mismatched(self) -> list[LocalMod]:
@@ -215,9 +232,25 @@ def plan_import(path: Path, folder: Path) -> ImportPlan:
             item.replaces = [m for m in rest if (pid and m.project_id == pid)
                              or m.path.name.lower() == f.filename.lower()]
         items.append(item)
+    _load_infos(items)
+    _match_by_mod_id(items, rest)
     replaced = {m.path for i in items for m in i.replaces}
     items.sort(key=lambda i: (i.installed, i.title.lower()))
-    return ImportPlan(pack, items, [m for m in rest if m.path not in replaced])
+    return ImportPlan(pack, items, [m for m in rest if m.path not in replaced], folder, local)
+
+
+def _load_infos(items: list[ImportItem]) -> None:
+    """설치할 파일의 정보를 채웁니다 (중복과 충돌 확인용)."""
+    infos = fetch_infos([i.version for i in items if i.version and not i.installed and not i.file.info])
+    for i in items:
+        i.info = i.file.info or (infos.get(i.version["id"]) if i.version else None)
+
+
+def _match_by_mod_id(items: list[ImportItem], rest: list[LocalMod]) -> None:
+    """한쪽이라도 Modrinth에 없는 파일이면 .jar에 적힌 id로 같은 모드를 찾습니다. (안 그러면 중복으로 설치됨)"""
+    for item in items:
+        if item.info and not item.installed:
+            item.replaces += [m for m in rest if m.mod_id == item.info.id and m not in item.replaces]
 
 
 # --------------------------------------------------------------------------- #

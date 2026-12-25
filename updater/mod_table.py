@@ -351,7 +351,7 @@ class ModTable(LinkMixin, QTableWidget):
             users = {u.path for u, _ in self._index.users(mod)}
             for r in range(self.rowCount()):
                 other = self.mod_at(r)
-                color = (self._colors["dep_bg"] if other.project_id in needs
+                color = (self._colors["dep_bg"] if self._index.project_id(other) in needs
                          else self._colors["user_bg"] if other.path in users else None)
                 if color:
                     highlighted = True

@@ -12,11 +12,18 @@ from .links import LinkTree
 from .modpack import ImportItem, ImportPlan, installed_file, suggest_game_version, supports
 from .modrinth_api import project_page_url
 from .mods import LocalMod
-from .ui_common import ICON_SIZE, ThreadRunner, bullet_list, rounded_icon
+from .ui_common import ICON_SIZE, ThreadRunner, bullet_list, issues_text, rounded_icon
 from .workers import IconWorker
 
 LIST_LIMIT = 6
+ISSUE_LIMIT = 4
 MAX_ROWS = 9  # 이보다 많으면 스크롤
+REST_HEIGHT = 600  # 가져오기 창에서 경고가 모두 나올 때 목록을 뺀 나머지 높이
+
+
+def _max_rows(screen_height: int) -> int:
+    """작은 화면에서도 창이 화면 안에 들어오도록 목록에 보여 줄 최대 줄 수."""
+    return max(3, min(MAX_ROWS, (screen_height - REST_HEIGHT) // (ICON_SIZE + 12)))
 
 
 def _buttons(dialog: QDialog, ok_text: str) -> tuple[QHBoxLayout, QPushButton]:
@@ -144,6 +151,14 @@ class ImportDialog(ThreadRunner, QDialog):
         self.tree = self._build_tree()
         lay.addWidget(self.tree)
 
+        # 체크한 모드를 설치하면 버전이 맞지 않게 될 때만 보이는 경고
+        self.issue_box = _warn_box("")
+        self.issue_label = self.issue_box.findChild(QLabel)
+        self.issue_label.setTextFormat(Qt.PlainText)
+        self.issue_label.setWordWrap(True)
+        self.issue_box.hide()
+        self._checked: list[ImportItem] | None = None  # 마지막으로 충돌을 확인한 선택
+        lay.addWidget(self.issue_box)
         if any(not i.version and not i.installed for i in plan.items):
             lay.addWidget(_warn_box("⚠ 주황색 모드는 Modrinth에 등록되지 않아 안전한지 확인할 수 없습니다.\n"
                                     "파일을 준 사람을 믿을 수 있을 때만 체크하세요."))
@@ -188,7 +203,7 @@ class ImportDialog(ThreadRunner, QDialog):
             h.setSectionResizeMode(col, QHeaderView.Interactive)
             t.setColumnWidth(col, width)
         t.link_clicked.connect(self._open_page)
-        rows = min(max(len(self.plan.items), 2), MAX_ROWS)
+        rows = min(max(len(self.plan.items), 2), _max_rows(self.screen().availableGeometry().height()))
         t.setFixedHeight(h.sizeHint().height() + (ICON_SIZE + 12) * rows + 2 * t.frameWidth() + 2)
         return t
 
@@ -225,9 +240,21 @@ class ImportDialog(ThreadRunner, QDialog):
                 if r.flags() & Qt.ItemIsEnabled and r.checkState(self.COL_NAME) == Qt.Checked]
 
     def _refresh(self, *_):
-        n = len(self.chosen())
+        chosen = self.chosen()
+        if chosen != self._checked:  # 아이콘이 도착할 때도 불리므로 선택이 바뀌었을 때만
+            self._checked = chosen
+            self._show_issues(chosen)
+        n = len(chosen)
         self.ok_btn.setText(f"설치 ({n})" if n else "설치")
         self.ok_btn.setEnabled(n > 0)
+
+    def _show_issues(self, chosen: list[ImportItem]):
+        issues = self.plan.issues(chosen)
+        if issues:
+            self.issue_label.setText(issues_text(issues, "설치하면", ISSUE_LIMIT))
+        self.issue_box.setVisible(bool(issues))
+        self.layout().activate()
+        self.resize(self.width(), 0)  # 경고가 사라지면 창 높이도 다시 줄임
 
     def _open_page(self, row: QTreeWidgetItem):
         if project := row.data(self.COL_NAME, Qt.UserRole).project:

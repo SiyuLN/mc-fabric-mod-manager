@@ -182,14 +182,16 @@ class ResolveWorker(QThread):
     done = Signal(str, object)  # project_id, PlanNode
     failed = Signal(str, str)   # project_id, 오류
 
-    def __init__(self, resolver: Resolver, project_id: str, wanted_id: str | None = None):
+    def __init__(self, resolver: Resolver, project_id: str, wanted_id: str | None = None,
+                 installed_mod_ids: set[str] = frozenset()):
         super().__init__()
         self.resolver, self.project_id, self.wanted_id = resolver, project_id, wanted_id
+        self.installed_mod_ids = installed_mod_ids
 
     def run(self):
         try:
             root = self.resolver.resolve(self.project_id, self.wanted_id)
-            load_infos(root)
+            load_infos(root, self.installed_mod_ids)
             self.done.emit(self.project_id, root)
         except Exception as e:
             self.failed.emit(self.project_id, str(e))

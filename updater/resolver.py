@@ -37,8 +37,9 @@ class PlanNode:
         return self.kind != "incompatible" and not self.installed and self.version is not None
 
 
-def load_infos(root: PlanNode) -> None:
-    """설치할 수 있는 모든 노드의 info를 채웁니다."""
+def load_infos(root: PlanNode, installed_mod_ids: set[str]) -> None:
+    """설치할 수 있는 모든 노드의 info를 채웁니다.
+    Modrinth에 없는 파일로 이미 설치된 모드는 이때 .jar의 id로 알 수 있으므로 '설치됨'으로 바꿉니다."""
     nodes, todo = [], [root]
     while todo:
         node = todo.pop()
@@ -48,6 +49,8 @@ def load_infos(root: PlanNode) -> None:
     infos = fetch_infos([n.version for n in nodes])
     for n in nodes:
         n.info = infos[n.version["id"]]
+        if n.info and n.info.id in installed_mod_ids:
+            n.installed, n.children = True, []
 
 
 class Resolver:

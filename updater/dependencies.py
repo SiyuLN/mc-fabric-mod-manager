@@ -121,6 +121,11 @@ class VersionIssue:
         return f"{self.other.title} — {text} ({'새 버전' if self.updated else '현재'} {self.version.partition('+')[0]})"
 
 
+def _plain(name: str) -> str:
+    """이름 비교용: 소문자와 숫자만 ("Cloth-Config" = "cloth_config")."""
+    return "".join(c for c in name.lower() if c.isalnum())
+
+
 class DependencyIndex:
     """설치된 모드들의 의존 관계 조회."""
 
@@ -132,6 +137,14 @@ class DependencyIndex:
         for m in mods:
             if m.project_id:
                 self.installed.setdefault(m.project_id, m)
+        # Modrinth에 없는 파일(GitHub에서 받은 빌드 등)은 .jar에 적힌 id가 프로젝트 주소 이름과 같으면 그 모드로 봄
+        slugs = {_plain(p["slug"]): pid for pid, p in projects.items() if p.get("slug")}
+        self._unregistered: dict[Path, str] = {}  # 파일 -> 알아낸 project_id
+        for m in mods:
+            if not m.project_id and m.info and (pid := next(
+                    filter(None, (slugs.get(_plain(i)) for i in (m.info.id, *m.info.provides))), None)):
+                self._unregistered[m.path] = pid
+                self.installed.setdefault(pid, m)
         self._by_mod_id: dict[str, list[LocalMod]] = {}
         for m in mods:
             for mod_id in {m.info.id, *m.info.provides} if m.info else ():
@@ -146,6 +159,15 @@ class DependencyIndex:
         if mod := self.installed.get(project_id):
             return mod.title
         return self._titles.get(project_id, project_id)
+
+    def project_id(self, mod: LocalMod) -> str | None:
+        """설치된 모드의 project_id. Modrinth에 없는 파일이면 알아낸 id (모르면 None)."""
+        return mod.project_id or self._unregistered.get(mod.path)
+
+    @property
+    def mod_ids(self) -> set[str]:
+        """설치된 모드들의 fabric.mod.json id."""
+        return {m.mod_id for m in self._mods if m.mod_id}
 
     def is_installed(self, project_id: str) -> bool:
         return project_id in self.installed
@@ -211,9 +233,9 @@ class DependencyIndex:
     def _issues_now(self) -> set[tuple]:
         return {i.key for m in self._mods for i in self.version_issues(m)}
 
-    def issues_if_added(self, added: list[LocalMod]) -> list[VersionIssue]:
-        """added(info와 latest_info를 채운 모드들)를 설치하면 새로 생기는 문제."""
-        after = DependencyIndex([*self._mods, *added], {})
+    def issues_if_added(self, added: list[LocalMod], removed: Collection[Path] = ()) -> list[VersionIssue]:
+        """added(info와 latest_info를 채운 모드들)를 설치하고 removed를 치우면 새로 생기는 문제."""
+        after = DependencyIndex([*(m for m in self._mods if m.path not in removed), *added], {})
         paths = {m.path for m in added}
         return [i for m in after._mods for i in after.version_issues(m, paths) if i.key not in self._issues_now]
 
@@ -243,7 +265,7 @@ class DependencyIndex:
 
     def users(self, mod: LocalMod) -> list[tuple[LocalMod, str]]:
         """이 모드를 의존 모드로 쓰는 설치된 모드들과 그 종류."""
-        return list(self._users.get(mod.project_id, [])) if mod.project_id else []
+        return list(self._users.get(self.project_id(mod) or "", []))
 
     # ---------- 삭제 ----------
     @property
@@ -279,8 +301,8 @@ class DependencyIndex:
         """(남는 모드, 그 모드가 필수로 쓰는데 지워지는 모드) 목록."""
         gone = {m.path for m in removing}
         rest = [m for m in self._mods if m.path not in gone]
-        remaining = {m.project_id for m in rest}  # 같은 모드가 하나 더 있으면 괜찮음
-        broken = [(user, m) for m in removing if m.project_id not in remaining for user, kind in self.users(m)
+        remaining = {self.project_id(m) for m in rest}  # 같은 모드가 하나 더 있으면 괜찮음
+        broken = [(user, m) for m in removing if self.project_id(m) not in remaining for user, kind in self.users(m)
                   if kind == "required" and user.path not in gone]
         # Fabric API는 의존 목록에서 빼 두었으므로 따로 확인
         if (fabric_api := next(filter(is_fabric_api, removing), None)) and not any(map(is_fabric_api, rest)):

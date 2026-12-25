@@ -18,15 +18,16 @@ from .add_dialog import AddModDialog
 from .config import APP_SUBTITLE, APP_TITLE, LOADER, new_backup_dir
 from .delete_dialog import DeleteDialog
 from .dependencies import DependencyIndex
+from .installer import remove_mod
 from .mod_table import EMPTY_HINT, ModTable
 from .modpack import ImportPlan, export_pack, plan_import
-from .modrinth_api import ModrinthError
-from .mods import LocalMod, Status, remove_mod
+from .modrinth_api import ModrinthError, get_release_versions
+from .mods import LocalMod, Status
 from .pack_dialogs import ExportDialog, ImportDialog
 from .settings import AppSettings
 from .ui_common import BatchProgressBar, ThreadRunner, result_text, show_result, show_with_folder
 from .update_dialog import UpdateDialog
-from .workers import IconWorker, ScanWorker, TagsWorker, TaskWorker, import_worker, update_worker
+from .workers import IconWorker, ScanWorker, TaskWorker, import_worker, update_worker
 
 WINDOW_SIZE = (1100, 680)
 PACK_FILTER = "모드 목록 (*.mrpack)"
@@ -58,7 +59,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.backup_check.setChecked(self.settings.backup)
         self._apply_theme(self.theme_name)
         self._fit_initial_size()
-        self._start(TagsWorker(), done=self._on_tags, failed=self._on_tags_failed)
+        self._load_releases()
 
     # ================================================================ 화면 구성
     def _build_ui(self):
@@ -322,6 +323,9 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.summary_label.setText("  ·  ".join(parts) if self.mods else "")
 
     # ================================================================ 게임 버전 목록
+    def _load_releases(self):
+        self._start(TaskWorker(get_release_versions), done=self._on_tags, failed=self._on_tags_failed)
+
     def _on_tags(self, releases: list[str]):
         self.releases = releases
         self.status_label.setToolTip("")
@@ -404,7 +408,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self._update_summary()
         self._set_busy(False)
         if not self.releases:  # 시작할 때 버전 목록을 못 받았으면(인터넷 끊김 등) 다시 받기
-            self._start(TagsWorker(), done=self._on_tags, failed=self._on_tags_failed)
+            self._load_releases()
 
         self._update_checked_label()
         if not mods:
@@ -436,7 +440,7 @@ class MainWindow(ThreadRunner, QMainWindow):
                     file_progress=self.progress.set_bytes, done=self._on_update_done)
 
     def _confirm_update(self, mods: list[LocalMod]) -> bool:
-        issues = self.dep_index.new_issues({m.path for m in mods})
+        issues = self.dep_index.versions.new_issues({m.path for m in mods})
         dialog = UpdateDialog(self, mods, self.table.icons, self.backup_check.isChecked(), issues)
         return dialog.exec() == QDialog.Accepted
 

@@ -6,7 +6,9 @@ from dataclasses import dataclass, field
 
 from . import modrinth_api as api
 from .dependencies import FABRIC_API, lookup_version_projects, version_dependencies
-from .mods import Dependency, ModInfo, fetch_infos, pick_version
+from .jar_info import ModInfo, fetch_infos
+from .modrinth_api import pick_version
+from .mods import Dependency
 
 MAX_DEPTH = 4  # 의존 모드의 의존 모드… 를 몇 단계까지 따라갈지
 MAX_REQUESTS = 6  # 버전 목록을 동시에 요청할 최대 개수

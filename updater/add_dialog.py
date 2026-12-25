@@ -9,23 +9,23 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QTreeWidgetItem, QVBoxLayout,
+    QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTreeWidgetItem,
 )
 
 from .config import LOADER
-from .dependencies import DependencyIndex, MissingDependency, VersionIssue
+from .dependencies import DependencyIndex, MissingDependency
 from .links import LinkTree
-from .modrinth_api import project_page_url
-from .mods import LocalMod, primary_file
+from .modrinth_api import primary_file
+from .mods import LocalMod
 from .resolver import PlanNode, Resolver
 from .ui_common import (
-    ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, issues_text, prerelease_only_tip, result_text, rounded_icon,
-    show_result,
+    ICON_SIZE, BatchProgressBar, IssueBox, ThreadRunner, bullet_list, dialog_layout, issues_text, open_project_page,
+    prerelease_only_tip, result_text, rounded_icon, show_result,
 )
+from .version_conflicts import VersionIssue
 from .workers import IconWorker, ResolveWorker, SearchWorker, install_worker
 
 ROLE_PID = Qt.UserRole        # 검색 결과(최상위) 항목의 project_id
@@ -35,7 +35,6 @@ KIND_TEXT = {"required": "필수 의존 모드", "optional": "선택 의존 모�
              "incompatible": "함께 쓸 수 없는 모드"}
 PAGE_SIZE = 20
 TIP_WIDTH = 80  # 설명 툴팁 한 줄의 글자 수
-ISSUE_LIMIT = 4  # 창 안의 경고에 나열할 최대 개수
 CHILD_ICON_SIZE = 20  # 하위 의존 모드 아이콘 (직접 고른 모드와 구분되게 조금 작게)
 IDLE_TEXT = "—"  # 체크하지 않아 아직 설치할 버전을 확인하지 않은 항목 (메인 테이블의 "값 없음"과 같은 기호)
 
@@ -84,9 +83,7 @@ class AddModDialog(ThreadRunner, QDialog):
 
     # ================================================================ 화면
     def _build_ui(self):
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(12)
+        lay = dialog_layout(self, spacing=12)
 
         title = QLabel("설치되지 않은 의존 모드" if self.preset is not None else "Modrinth에서 모드 검색",
                        objectName="dialogTitle")
@@ -138,13 +135,7 @@ class AddModDialog(ThreadRunner, QDialog):
         more_row.addWidget(self.more_btn)
         lay.addLayout(more_row)
 
-        # 체크한 모드를 설치하면 버전이 맞지 않게 될 때만 보이는 경고
-        self.issue_box = QFrame(objectName="warnBox")
-        box_lay = QVBoxLayout(self.issue_box)
-        box_lay.setContentsMargins(12, 10, 12, 10)
-        self.issue_label = QLabel(objectName="warn", textFormat=Qt.PlainText, wordWrap=True)
-        box_lay.addWidget(self.issue_label)
-        self.issue_box.hide()
+        self.issue_box = IssueBox()
         lay.addWidget(self.issue_box)
 
         bottom = QHBoxLayout()
@@ -184,7 +175,7 @@ class AddModDialog(ThreadRunner, QDialog):
         node: PlanNode | None = item.data(self.COL_NAME, ROLE_NODE)
         pid = item.data(self.COL_NAME, ROLE_PID) or (node.project_id if node else None)
         if pid:
-            QDesktopServices.openUrl(QUrl(project_page_url({"slug": pid})))
+            open_project_page({"slug": pid})
 
     # ================================================================ 검색
     def _search(self, more: bool = False):
@@ -368,7 +359,8 @@ class AddModDialog(ThreadRunner, QDialog):
         if pid not in self._resolving:
             self._resolving.add(pid)
             resolver = Resolver(LOADER, self.game_version, self.include_prerelease, self.installed)
-            self._start(ResolveWorker(resolver, pid, self._wanted.get(pid), self.index.mod_ids), done=self._on_resolved, failed=self._on_resolve_failed)
+            self._start(ResolveWorker(resolver, pid, self._wanted.get(pid), self.index.mod_ids),
+                        done=self._on_resolved, failed=self._on_resolve_failed)
 
     def _top_item(self, project_id: str) -> QTreeWidgetItem | None:
         return next((it for it in self._top_items() if it.data(self.COL_NAME, ROLE_PID) == project_id), None)
@@ -480,10 +472,9 @@ class AddModDialog(ThreadRunner, QDialog):
 
     def _issues(self) -> list[VersionIssue]:
         """체크된 모드들을 설치하면 새로 생기는 버전 문제."""
-        added = [LocalMod(self.folder / file["filename"], "", current=n.version, project=n.project,
-                          info=n.info, latest_info=n.info)
+        added = [LocalMod.planned(self.folder / file["filename"], n.version, n.project, n.info)
                  for n in self._plan_nodes().values() if (file := primary_file(n.version))]
-        return self.index.issues_if_added(added)
+        return self.index.versions.new_issues_if_added(added)
 
     def _plan_nodes(self) -> dict[str, PlanNode]:
         """체크된 모드들 (중복 제거)."""
@@ -507,10 +498,7 @@ class AddModDialog(ThreadRunner, QDialog):
         n = len(self._plan())
         self.install_btn.setText(f"설치 ({n})" if n else "설치")
         self.install_btn.setEnabled(n > 0 and not self._busy and not self._resolving)
-        issues = self._issues()
-        if issues:
-            self.issue_label.setText(issues_text(issues, "설치하면", ISSUE_LIMIT))
-        self.issue_box.setVisible(bool(issues))
+        self.issue_box.show_issues(self._issues())
         self.install_btn.setToolTip("의존 모드를 확인하는 중입니다." if self._resolving else "")
 
     def _install(self):

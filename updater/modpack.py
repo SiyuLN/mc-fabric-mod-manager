@@ -15,9 +15,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import modrinth_api as api
-from .dependencies import DependencyIndex, VersionIssue
+from .installer import replace_mods
+from .jar_info import ModInfo, fetch_infos, read_mod_info
 from .modrinth_api import ByteProgress, ModrinthError
-from .mods import LocalMod, ModInfo, fetch_infos, read_mod_info, replace_mods, scan_folder, sha1_of
+from .mods import LocalMod, scan_folder, sha1_of
+from .version_conflicts import VersionChecker, VersionIssue
 
 INDEX_NAME = "modrinth.index.json"
 LOADER_KEY = "fabric-loader"
@@ -194,14 +196,13 @@ class ImportPlan:
     local: list[LocalMod]         # 폴더에 있던 모든 모드
 
     @cached_property
-    def _index(self) -> DependencyIndex:
-        return DependencyIndex(self.local, {})
+    def _versions(self) -> VersionChecker:
+        return VersionChecker(self.local)
 
     def issues(self, chosen: list[ImportItem]) -> list[VersionIssue]:
         """chosen을 설치(교체)하면 새로 생기는 버전 문제."""
-        added = [LocalMod(self.folder / i.file.filename, i.file.sha1, current=i.version, project=i.project,
-                          info=i.info, latest_info=i.info) for i in chosen]
-        return self._index.issues_if_added(added, {m.path for i in chosen for m in i.replaces})
+        added = [LocalMod.planned(self.folder / i.file.filename, i.version, i.project, i.info) for i in chosen]
+        return self._versions.new_issues_if_added(added, {m.path for i in chosen for m in i.replaces})
 
     @property
     def mismatched(self) -> list[LocalMod]:

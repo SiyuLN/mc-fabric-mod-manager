@@ -1,22 +1,22 @@
 """모드 목록 파일(.mrpack) 내보내기 / 가져오기 창."""
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QTreeWidgetItem, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QGridLayout, QHeaderView, QLabel, QLineEdit, QTreeWidgetItem,
 )
 
 from .links import LinkTree
 from .modpack import ImportItem, ImportPlan, installed_file, suggest_game_version, supports
-from .modrinth_api import project_page_url
 from .mods import LocalMod
-from .ui_common import ICON_SIZE, ThreadRunner, bullet_list, issues_text, rounded_icon
+from .ui_common import (
+    ICON_SIZE, IssueBox, ThreadRunner, WarnBox, bullet_list, dialog_buttons, dialog_layout, open_project_page,
+    rounded_icon,
+)
 from .workers import IconWorker
 
 LIST_LIMIT = 6
-ISSUE_LIMIT = 4
 MAX_ROWS = 9  # 이보다 많으면 스크롤
 REST_HEIGHT = 600  # 가져오기 창에서 경고가 모두 나올 때 목록을 뺀 나머지 높이
 
@@ -24,26 +24,6 @@ REST_HEIGHT = 600  # 가져오기 창에서 경고가 모두 나올 때 목록�
 def _max_rows(screen_height: int) -> int:
     """작은 화면에서도 창이 화면 안에 들어오도록 목록에 보여 줄 최대 줄 수."""
     return max(3, min(MAX_ROWS, (screen_height - REST_HEIGHT) // (ICON_SIZE + 12)))
-
-
-def _buttons(dialog: QDialog, ok_text: str) -> tuple[QHBoxLayout, QPushButton]:
-    row = QHBoxLayout()
-    row.addStretch(1)
-    cancel = QPushButton("취소")
-    cancel.clicked.connect(dialog.reject)
-    ok = QPushButton(ok_text, objectName="primary", default=True)
-    ok.clicked.connect(dialog.accept)
-    row.addWidget(cancel)
-    row.addWidget(ok)
-    return row, ok
-
-
-def _warn_box(text: str) -> QFrame:
-    box = QFrame(objectName="warnBox")
-    lay = QVBoxLayout(box)
-    lay.setContentsMargins(12, 10, 12, 10)
-    lay.addWidget(QLabel(text, objectName="warn"))
-    return box
 
 
 class _ImportTree(LinkTree):
@@ -61,9 +41,7 @@ class ExportDialog(QDialog):
         self.registered = [m for m in mods if installed_file(m)]
         unregistered = [m for m in mods if not installed_file(m)]
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(10)
+        lay = dialog_layout(self)
         lay.addWidget(QLabel(f"{len(mods)}개 모드의 목록을 내보냅니다.", objectName="dialogTitle"))
         lay.addWidget(QLabel("받는 사람은 이 프로그램의 ‘목록 가져오기’나 Modrinth App, Prism Launcher 등에서\n"
                              "파일을 열어 같은 버전의 모드를 한 번에 설치할 수 있습니다.", objectName="muted"))
@@ -88,19 +66,19 @@ class ExportDialog(QDialog):
         lay.addLayout(grid)
 
         if copies := [m for m in mods if m.copies]:
-            lay.addWidget(_warn_box("⚠ 같은 모드가 여러 개 있어 받는 사람에게도 중복으로 설치됩니다.\n"
-                                    "하나만 남기고 삭제한 뒤 내보내는 것이 좋습니다.\n"
-                                    + bullet_list([m.path.name for m in copies], LIST_LIMIT)))
+            lay.addWidget(WarnBox("⚠ 같은 모드가 여러 개 있어 받는 사람에게도 중복으로 설치됩니다.\n"
+                                  "하나만 남기고 삭제한 뒤 내보내는 것이 좋습니다.\n"
+                                  + bullet_list([m.path.name for m in copies], LIST_LIMIT)))
         self.include_check = QCheckBox("이 모드들의 .jar 파일도 함께 넣기")
         self.include_check.toggled.connect(self._refresh)
         if unregistered:
-            lay.addWidget(_warn_box(
+            lay.addWidget(WarnBox(
                 f"Modrinth에 없는 모드 {len(unregistered)}개는 파일을 함께 넣지 않으면 목록에서 빠집니다.\n"
                 + bullet_list([m.path.name for m in unregistered], LIST_LIMIT)))
             lay.addWidget(self.include_check)
             lay.addWidget(QLabel("재배포를 금지한 모드도 있으니, 다른 사람에게 줄 때는 확인하세요.", objectName="muted"))
 
-        row, self.ok_btn = _buttons(self, "저장…")
+        row, self.ok_btn = dialog_buttons(self, "저장…")
         lay.addSpacing(4)
         lay.addLayout(row)
         self._refresh()
@@ -138,9 +116,7 @@ class ImportDialog(ThreadRunner, QDialog):
         self._init_threads()
 
         pack = plan.pack
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(10)
+        lay = dialog_layout(self)
         title = QLabel(pack.name, objectName="dialogTitle", textFormat=Qt.PlainText, wordWrap=True)
         lay.addWidget(title)
         done = sum(i.installed for i in plan.items)
@@ -151,20 +127,15 @@ class ImportDialog(ThreadRunner, QDialog):
         self.tree = self._build_tree()
         lay.addWidget(self.tree)
 
-        # 체크한 모드를 설치하면 버전이 맞지 않게 될 때만 보이는 경고
-        self.issue_box = _warn_box("")
-        self.issue_label = self.issue_box.findChild(QLabel)
-        self.issue_label.setTextFormat(Qt.PlainText)
-        self.issue_label.setWordWrap(True)
-        self.issue_box.hide()
+        self.issue_box = IssueBox()
         self._checked: list[ImportItem] | None = None  # 마지막으로 충돌을 확인한 선택
         lay.addWidget(self.issue_box)
         if any(not i.version and not i.installed for i in plan.items):
-            lay.addWidget(_warn_box("⚠ 주황색 모드는 Modrinth에 등록되지 않아 안전한지 확인할 수 없습니다.\n"
-                                    "파일을 준 사람을 믿을 수 있을 때만 체크하세요."))
+            lay.addWidget(WarnBox("⚠ 주황색 모드는 Modrinth에 등록되지 않아 안전한지 확인할 수 없습니다.\n"
+                                  "파일을 준 사람을 믿을 수 있을 때만 체크하세요."))
         if bad := plan.mismatched:
-            lay.addWidget(_warn_box(f"⚠ 폴더에 이미 있는 모드 {len(bad)}개는 {pack.game_version}용이 아닐 수 있습니다.\n"
-                                    + bullet_list([m.title for m in bad], LIST_LIMIT)))
+            lay.addWidget(WarnBox(f"⚠ 폴더에 이미 있는 모드 {len(bad)}개는 {pack.game_version}용이 아닐 수 있습니다.\n"
+                                  + bullet_list([m.title for m in bad], LIST_LIMIT)))
         notes = []
         if any(i.replaces for i in plan.items):
             notes.append("버전이 다른 모드는 목록의 버전으로 바꾸고, 이전 파일은 "
@@ -176,7 +147,7 @@ class ImportDialog(ThreadRunner, QDialog):
         notes.append("게임이 실행 중이면 먼저 종료하세요.")
         lay.addWidget(QLabel("\n".join(notes), objectName="muted"))
 
-        row, self.ok_btn = _buttons(self, "설치")
+        row, self.ok_btn = dialog_buttons(self, "설치")
         lay.addSpacing(4)
         lay.addLayout(row)
         self._refresh()
@@ -249,16 +220,13 @@ class ImportDialog(ThreadRunner, QDialog):
         self.ok_btn.setEnabled(n > 0)
 
     def _show_issues(self, chosen: list[ImportItem]):
-        issues = self.plan.issues(chosen)
-        if issues:
-            self.issue_label.setText(issues_text(issues, "설치하면", ISSUE_LIMIT))
-        self.issue_box.setVisible(bool(issues))
+        self.issue_box.show_issues(self.plan.issues(chosen))
         self.layout().activate()
         self.resize(self.width(), 0)  # 경고가 사라지면 창 높이도 다시 줄임
 
     def _open_page(self, row: QTreeWidgetItem):
         if project := row.data(self.COL_NAME, Qt.UserRole).project:
-            QDesktopServices.openUrl(QUrl(project_page_url(project)))
+            open_project_page(project)
 
     def _on_icon(self, project_id: str, data: bytes):
         if icon := rounded_icon(data):

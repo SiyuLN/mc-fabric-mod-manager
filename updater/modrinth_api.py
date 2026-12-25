@@ -199,6 +199,26 @@ def get_fabric_loader_version(game_version: str) -> str:
         raise ModrinthError(f"{game_version}용 Fabric 로더 버전을 확인하지 못했습니다.") from e
 
 
+def primary_file(version: dict | None) -> dict | None:
+    if not version or not version.get("files"):
+        return None
+    files = version["files"]
+    return next((f for f in files if f.get("primary")), files[0])
+
+
+def version_types(include_prerelease: bool) -> list[str]:
+    return ["release", "beta", "alpha"] if include_prerelease else ["release"]
+
+
+def pick_version(versions: list[dict], include_prerelease: bool, wanted_id: str | None = None) -> dict | None:
+    """허용된 종류(Release / Alpha·Beta) 중 지정한 버전(wanted_id). 없으면 가장 최근 버전."""
+    allowed = set(version_types(include_prerelease))
+    candidates = [v for v in versions if v.get("version_type") in allowed]
+    if wanted := next((v for v in candidates if v["id"] == wanted_id), None):
+        return wanted
+    return max(candidates, key=lambda v: v.get("date_published", ""), default=None)
+
+
 def project_page_url(project: dict) -> str:
     return f"https://modrinth.com/{project.get('project_type', 'mod')}/{project['slug']}"
 

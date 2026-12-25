@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
-)
+from PySide6.QtWidgets import QDialog, QLabel, QListWidget, QListWidgetItem
 
 from .dependencies import DependencyIndex
 from .mods import LocalMod
-from .ui_common import bullet_list
+from .ui_common import WarnBox, bullet_list, dialog_buttons, dialog_layout
 
 LIST_LIMIT = 12
 BROKEN_LIMIT = 8
@@ -22,9 +20,7 @@ class DeleteDialog(QDialog):
         self.mods = mods
         self.candidates = index.removal_candidates(mods)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(10)
+        lay = dialog_layout(self)
         lay.addWidget(QLabel(f"{len(mods)}개 모드를 삭제합니다.", objectName="dialogTitle"))
         # 같은 모드가 여러 개면 어떤 파일을 지우는지 알 수 있게 파일 이름도 표시
         names = [f"{m.title}  ({m.path.name})" if m.copies else m.title for m in mods]
@@ -32,14 +28,10 @@ class DeleteDialog(QDialog):
 
         # 남는 모드 중 이 모드를 필수로 쓰는 것
         if broken := index.broken_by_removal(mods):
-            box = QFrame(objectName="warnBox")
-            box_lay = QVBoxLayout(box)
-            box_lay.setContentsMargins(12, 10, 12, 10)
             lines = ["⚠ 삭제할 모드를 필수로 사용하는 모드가 있습니다.",
                      "삭제하면 게임이 실행되지 않을 수 있습니다."]
             lines.append(bullet_list([f"{user.title}  →  {gone.title}" for user, gone in broken], BROKEN_LIMIT))
-            box_lay.addWidget(QLabel("\n".join(lines), objectName="warn"))
-            lay.addWidget(box)
+            lay.addWidget(WarnBox("\n".join(lines)))
 
         # 아무도 안 쓰게 되는 의존 모드
         self.candidate_list: QListWidget | None = None
@@ -70,15 +62,8 @@ class DeleteDialog(QDialog):
                              if backup else "‘기존 파일 백업’이 꺼져 있어 파일을 완전히 삭제합니다.",
                              objectName="muted"))
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        cancel = QPushButton("취소")
-        cancel.clicked.connect(self.reject)
-        delete = QPushButton("삭제", objectName="danger")
-        delete.clicked.connect(self.accept)
-        buttons.addWidget(cancel)
-        buttons.addWidget(delete)
-        lay.addLayout(buttons)
+        row, _ = dialog_buttons(self, "삭제", danger=True)
+        lay.addLayout(row)
 
     def removal(self) -> list[LocalMod]:
         """선택한 모드 + 체크한 의존 모드."""

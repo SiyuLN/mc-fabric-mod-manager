@@ -6,13 +6,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import cached_property
 from pathlib import Path
-from typing import Collection
 
 from . import modrinth_api as api
-from .mods import Dependency, LocalMod, ModInfo, Status
-from .versions import describe, matches
+from .mods import Dependency, LocalMod
+from .version_conflicts import VersionChecker
 
 DEPENDENCY_KINDS = ("required", "optional", "incompatible")  # "embedded"(내장)는 무시
 USES = ("required", "optional")
@@ -96,31 +94,6 @@ class MissingDependency:
         return [*self.required_by, *self.optional_by]
 
 
-@dataclass
-class VersionIssue:
-    """버전이 .jar에 적힌 조건과 맞지 않는 모드. 이대로면 게임이 실행되지 않습니다."""
-    mod: LocalMod     # 조건을 적은 모드
-    other: LocalMod   # 조건에 맞지 않는 모드
-    version: str      # other의 버전
-    updated: bool     # version이 업데이트할 새 버전인지 (False = 지금 설치된 버전)
-    conditions: list[str]
-    breaks: bool  # True = 이 조건의 버전과는 함께 쓸 수 없음, False = 이 조건의 버전이 필요함
-
-    @property
-    def key(self) -> tuple:
-        return self.mod.path, self.other.path, self.breaks
-
-    @property
-    def text(self) -> str:
-        """"Sodium — 0.5.11 필요 (현재 0.8.15)" """
-        wanted = describe(self.conditions)
-        if not self.breaks:
-            text = f"{wanted} 필요"
-        else:
-            text = f"{wanted} 버전과 함께 쓸 수 없음" if wanted else "함께 쓸 수 없음"
-        return f"{self.other.title} — {text} ({'새 버전' if self.updated else '현재'} {self.version.partition('+')[0]})"
-
-
 def _plain(name: str) -> str:
     """이름 비교용: 소문자와 숫자만 ("Cloth-Config" = "cloth_config")."""
     return "".join(c for c in name.lower() if c.isalnum())
@@ -132,28 +105,31 @@ class DependencyIndex:
     def __init__(self, mods: list[LocalMod], projects: dict[str, dict]):
         self._mods = mods
         self._projects = projects
+        self.versions = VersionChecker(mods)  # 버전이 맞지 않는 모드 확인
         self._titles = {pid: p.get("title", pid) for pid, p in projects.items()}
         self.installed: dict[str, LocalMod] = {}
         for m in mods:
             if m.project_id:
                 self.installed.setdefault(m.project_id, m)
-        # Modrinth에 없는 파일(GitHub에서 받은 빌드 등)은 .jar에 적힌 id가 프로젝트 주소 이름과 같으면 그 모드로 봄
-        slugs = {_plain(p["slug"]): pid for pid, p in projects.items() if p.get("slug")}
-        self._unregistered: dict[Path, str] = {}  # 파일 -> 알아낸 project_id
+        self._unregistered = self._find_unregistered()  # 파일 -> 알아낸 project_id
         for m in mods:
-            if not m.project_id and m.info and (pid := next(
-                    filter(None, (slugs.get(_plain(i)) for i in (m.info.id, *m.info.provides))), None)):
-                self._unregistered[m.path] = pid
+            if pid := self._unregistered.get(m.path):
                 self.installed.setdefault(pid, m)
-        self._by_mod_id: dict[str, list[LocalMod]] = {}
-        for m in mods:
-            for mod_id in {m.info.id, *m.info.provides} if m.info else ():
-                self._by_mod_id.setdefault(mod_id, []).append(m)
         self._users: dict[str, list[tuple[LocalMod, str]]] = {}
         for m in mods:
             for d in m.dependencies:
                 if d.kind in USES:
                     self._users.setdefault(d.project_id, []).append((m, d.kind))
+
+    def _find_unregistered(self) -> dict[Path, str]:
+        """Modrinth에 없는 파일(GitHub에서 받은 빌드 등)은 .jar에 적힌 id가 프로젝트 주소 이름과 같으면 그 모드로 봄."""
+        slugs = {_plain(p["slug"]): pid for pid, p in self._projects.items() if p.get("slug")}
+        found = {}
+        for m in self._mods:
+            if not m.project_id and m.info and (pid := next(
+                    filter(None, (slugs.get(_plain(i)) for i in (m.info.id, *m.info.provides))), None)):
+                found[m.path] = pid
+        return found
 
     def title(self, project_id: str) -> str:
         if mod := self.installed.get(project_id):
@@ -207,67 +183,13 @@ class DependencyIndex:
         return [d.project_id for d in mod.dependencies
                 if d.kind == "incompatible" and self.is_installed(d.project_id)]
 
-    def version_issues(self, mod: LocalMod, updating: Collection[Path] = ()) -> list[VersionIssue]:
-        """설치되어 있지만 버전이 맞지 않는 모드들. Modrinth 정보가 아니라 .jar에 적힌 조건으로 판단합니다.
-        같은 모드가 여러 개면 모두 맞지 않을 때만, 조건을 해석할 수 없으면 넣지 않습니다.
-        updating: 새 버전으로 바꾼다고 가정할 모드들 (새 버전의 정보를 못 읽었으면 판단하지 않음)"""
-        def info(m: LocalMod) -> ModInfo | None:
-            return m.latest_info if m.path in updating else m.info
-
-        issues = []
-        own = info(mod)
-        for conditions, breaks in ((own.depends, False), (own.breaks, True)) if own else ():
-            for mod_id, wanted in conditions.items():
-                others = [m for m in self._by_mod_id.get(mod_id, []) if m.mod_id != mod.mod_id]
-                if others and all((i := info(m)) and matches(i.version, wanted) is breaks for m in others):
-                    first = others[0]
-                    issues.append(VersionIssue(mod, first, info(first).version, first.path in updating,
-                                               wanted, breaks))
-        return issues
-
-    def new_issues(self, updating: Collection[Path]) -> list[VersionIssue]:
-        """updating을 새 버전으로 바꾸면 새로 생기는 문제 (지금도 있는 문제는 제외)."""
-        return [i for m in self._mods for i in self.version_issues(m, updating) if i.key not in self._issues_now]
-
-    @cached_property
-    def _issues_now(self) -> set[tuple]:
-        return {i.key for m in self._mods for i in self.version_issues(m)}
-
-    def issues_if_added(self, added: list[LocalMod], removed: Collection[Path] = ()) -> list[VersionIssue]:
-        """added(info와 latest_info를 채운 모드들)를 설치하고 removed를 치우면 새로 생기는 문제."""
-        after = DependencyIndex([*(m for m in self._mods if m.path not in removed), *added], {})
-        paths = {m.path for m in added}
-        return [i for m in after._mods for i in after.version_issues(m, paths) if i.key not in self._issues_now]
-
-    def blocked_updates(self) -> dict[Path, VersionIssue]:
-        """업데이트할 수 있는 모드 중, 업데이트하면 다른 모드와 맞지 않게 되는 것과 그 이유.
-        모두 업데이트한다고 보고 문제가 되는 모드를 하나씩 뺍니다. (함께 업데이트하면 괜찮은 모드는 빠지지 않음)"""
-        updating = {m.path for m in self._mods if m.status is Status.OUTDATED}
-        blocked: dict[Path, VersionIssue] = {}
-        changed = True
-        while changed:  # 하나를 빼면 다른 모드가 새로 문제가 될 수 있으므로 더 뺄 것이 없을 때까지
-            changed = False
-            for m in self._mods:
-                while issue := next((i for i in self.version_issues(m, updating) if i.key not in self._issues_now
-                                     and {m.path, i.other.path} & updating), None):
-                    path = issue.other.path if issue.other.path in updating else m.path
-                    updating.discard(path)
-                    blocked[path] = issue
-                    changed = True
-        # 다른 모드가 빠져서 이제 괜찮아졌으면 다시 넣음 (더 넣을 것이 없을 때까지)
-        while path := next((p for p in blocked if not self.new_issues(updating | {p})), None):
-            updating.add(path)
-            del blocked[path]
-        return blocked
-
     def has_conflict(self, mod: LocalMod) -> bool:
-        return bool(self.conflicts(mod) or self.version_issues(mod))
+        return bool(self.conflicts(mod) or self.versions.issues(mod))
 
     def users(self, mod: LocalMod) -> list[tuple[LocalMod, str]]:
         """이 모드를 의존 모드로 쓰는 설치된 모드들과 그 종류."""
         return list(self._users.get(self.project_id(mod) or "", []))
 
-    # ---------- 삭제 ----------
     @property
     def lacks_fabric_api(self) -> bool:
         """Fabric API가 꼭 필요한 모드가 있는데 설치되지 않았는지."""
@@ -278,6 +200,7 @@ class DependencyIndex:
         """설치된 프로젝트들. Modrinth에 없는 파일로 설치한 Fabric API도 넣어 또 설치하지 않게 함."""
         return set(self.installed) | ({FABRIC_API} if any(map(is_fabric_api, self._mods)) else set())
 
+    # ---------- 삭제 ----------
     def removal_candidates(self, removing: list[LocalMod]) -> list[LocalMod]:
         """removing을 지우면 아무도 쓰지 않게 되는 의존 모드들 (연쇄 포함).
         단독으로 쓰는 모드일 수도 있으므로 자동 삭제하지 말고 사용자에게 물어볼 것."""

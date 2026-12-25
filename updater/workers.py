@@ -11,6 +11,7 @@ from PySide6.QtCore import QThread, Signal
 from . import modrinth_api as api
 from . import mods as mod_ops
 from .dependencies import resolve_dependencies
+from .installer import apply_update, install_version
 from .modpack import ImportItem, install_item
 from .modrinth_api import ByteProgress
 from .mods import LocalMod
@@ -29,18 +30,6 @@ class TaskWorker(QThread):
     def run(self):
         try:
             self.done.emit(self.job())
-        except Exception as e:
-            self.failed.emit(str(e))
-
-
-class TagsWorker(QThread):
-    """마인크래프트 릴리스 버전 목록."""
-    done = Signal(list)
-    failed = Signal(str)
-
-    def run(self):
-        try:
-            self.done.emit(api.get_release_versions())
         except Exception as e:
             self.failed.emit(str(e))
 
@@ -143,12 +132,12 @@ class BatchWorker(QThread):
 
 def update_worker(mods: list[LocalMod], backup_dir: Path | None) -> BatchWorker:
     """선택한 모드를 차례로 다운로드 → 백업 → 교체."""
-    return BatchWorker([(m.title, partial(mod_ops.apply_update, m, backup_dir)) for m in mods])
+    return BatchWorker([(m.title, partial(apply_update, m, backup_dir)) for m in mods])
 
 
 def install_worker(items: list[tuple[str, dict]], folder: Path) -> BatchWorker:
     """새 모드들을 차례로 설치. items = [(이름, Version)]"""
-    return BatchWorker([(title, partial(mod_ops.install_version, version, folder))
+    return BatchWorker([(title, partial(install_version, version, folder))
                         for title, version in items])
 
 

@@ -5,14 +5,13 @@ from typing import Collection
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-)
+from PySide6.QtWidgets import QDialog, QHeaderView, QLabel, QTreeWidget, QTreeWidgetItem
 
-from .dependencies import VersionIssue
 from .links import NameTipMixin
-from .mods import LocalMod, Status, primary_file
-from .ui_common import ICON_SIZE, issues_text
+from .modrinth_api import primary_file
+from .mods import LocalMod, Status
+from .ui_common import ICON_SIZE, WarnBox, dialog_buttons, dialog_layout, issues_text
+from .version_conflicts import VersionIssue
 
 MAX_ROWS = 10  # 이보다 많으면 스크롤
 
@@ -28,9 +27,7 @@ class UpdateDialog(QDialog):
         self.setWindowTitle("업데이트")
         self.setMinimumWidth(620)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(10)
+        lay = dialog_layout(self)
         lower = sum(m.status is Status.CHANGE for m in mods)
         action = "모드의 버전을 변경합니다." if lower == len(mods) else "모드를 업데이트합니다."
         lay.addWidget(QLabel(f"{len(mods)}개 {action}", objectName="dialogTitle"))
@@ -67,11 +64,7 @@ class UpdateDialog(QDialog):
         if issues:
             warnings.append(issues_text(issues, "바꾸면"))
         for text in warnings:
-            box = QFrame(objectName="warnBox")
-            box_lay = QVBoxLayout(box)
-            box_lay.setContentsMargins(12, 10, 12, 10)
-            box_lay.addWidget(QLabel(text, objectName="warn"))
-            lay.addWidget(box)
+            lay.addWidget(WarnBox(text))
 
         lay.addSpacing(2)
         lay.addWidget(QLabel("게임이 실행 중이면 먼저 종료하세요.\n"
@@ -79,12 +72,5 @@ class UpdateDialog(QDialog):
                                 if backup else "‘기존 파일 백업’이 꺼져 있어 이전 파일을 삭제합니다."),
                              objectName="muted"))
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        cancel = QPushButton("취소")
-        cancel.clicked.connect(self.reject)
-        ok = QPushButton("업데이트", objectName="primary", default=True)
-        ok.clicked.connect(self.accept)
-        buttons.addWidget(cancel)
-        buttons.addWidget(ok)
-        lay.addLayout(buttons)
+        row, _ = dialog_buttons(self, "업데이트")
+        lay.addLayout(row)

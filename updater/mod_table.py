@@ -4,17 +4,18 @@ from __future__ import annotations
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QPainter
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
 )
 
-from .dependencies import DependencyIndex, VersionIssue
+from .dependencies import DependencyIndex
 from .links import LinkMixin
-from .modrinth_api import project_page_url
-from .mods import LocalMod, Status, primary_file
-from .ui_common import ICON_SIZE, prerelease_only_tip, rounded_icon
+from .modrinth_api import primary_file
+from .mods import LocalMod, Status
+from .ui_common import ICON_SIZE, open_project_page, prerelease_only_tip, rounded_icon
+from .version_conflicts import VersionIssue
 
 STATUS_LABEL = {
     Status.OUTDATED: "↑  업데이트 가능",
@@ -57,7 +58,7 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
         color = colors.get(color_key) if color_key else None
         return f"<span style='color:{color}'>{line}</span>" if color else line
 
-    if issues := index.version_issues(mod):
+    if issues := index.versions.issues(mod):
         lines.append("버전이 맞지 않는 모드 (게임이 실행되지 않을 수 있음)")
         lines += [entry(i.text, DEPS_WARN) for i in issues]
     if needs := index.needs(mod):
@@ -191,7 +192,7 @@ class ModTable(LinkMixin, QTableWidget):
 
     def set_mods(self, mods: list[LocalMod], index: DependencyIndex, game_version: str = "") -> None:
         self._mods = mods
-        self._blocked = index.blocked_updates()
+        self._blocked = index.versions.blocked_updates()
         self._game_version = game_version
         self._index = index
         self._rows_by_project.clear()
@@ -431,7 +432,7 @@ class ModTable(LinkMixin, QTableWidget):
     def mouseReleaseEvent(self, event):
         if self._pressed_link.isValid():
             if (link := self._take_clicked_link(event)).isValid():
-                QDesktopServices.openUrl(QUrl(project_page_url(self.mod_at(link.row()).project)))
+                open_project_page(self.mod_at(link.row()).project)
             event.accept()
             return
         if self._check_cell_at(event) is not None:  # 기본 동작이 체크를 한 번 더 바꾸지 않도록

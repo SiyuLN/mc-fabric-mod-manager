@@ -1,4 +1,4 @@
-"""여러 창에서 함께 쓰는 Qt 도우미: 작업 스레드 실행, 진행 막대, 결과 메시지, 아이콘."""
+"""여러 창에서 함께 쓰는 Qt 도우미: 작업 스레드 실행, 진행 막대, 결과 메시지, 아이콘, 창을 이루는 공통 부품."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,12 +6,16 @@ from typing import Iterable
 
 from PySide6.QtCore import QThread, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QMessageBox, QProgressBar, QWidget
+from PySide6.QtWidgets import (
+    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+)
 
-from .dependencies import VersionIssue
+from .modrinth_api import project_page_url
+from .version_conflicts import VersionIssue
 
 ICON_SIZE = 28
 LIST_LIMIT = 15  # 확인 창에 나열할 최대 개수
+ISSUE_LIMIT = 4  # 창 안의 충돌 경고에 나열할 최대 개수
 
 # 창이 닫힌 뒤에도 아직 도는 작업 스레드 (도중에 지워지면 프로그램이 죽으므로 끝날 때까지 보관)
 _ORPHAN_THREADS: set[QThread] = set()
@@ -133,6 +137,57 @@ def show_with_folder(parent: QWidget, title: str, message: str, folder: Path | N
     box.exec()
     if open_btn is not None and box.clickedButton() is open_btn:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+
+def dialog_layout(dialog: QDialog, spacing: int = 10) -> QVBoxLayout:
+    """모든 창이 같은 여백을 쓰는 세로 배치."""
+    lay = QVBoxLayout(dialog)
+    lay.setContentsMargins(20, 18, 20, 16)
+    lay.setSpacing(spacing)
+    return lay
+
+
+def dialog_buttons(dialog: QDialog, ok_text: str, danger: bool = False) -> tuple[QHBoxLayout, QPushButton]:
+    """오른쪽 아래의 취소 / 확인 버튼 줄. danger면 빨간 버튼이고, Enter로 바로 실행되지 않게 기본 버튼으로 두지 않음."""
+    row = QHBoxLayout()
+    row.addStretch(1)
+    cancel = QPushButton("취소")
+    cancel.clicked.connect(dialog.reject)
+    ok = QPushButton(ok_text, objectName="danger" if danger else "primary", default=not danger)
+    ok.clicked.connect(dialog.accept)
+    row.addWidget(cancel)
+    row.addWidget(ok)
+    return row, ok
+
+
+class WarnBox(QFrame):
+    """테두리가 있는 경고 상자."""
+
+    def __init__(self, text: str = ""):
+        super().__init__(objectName="warnBox")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        self.label = QLabel(text, objectName="warn")
+        lay.addWidget(self.label)
+
+
+class IssueBox(WarnBox):
+    """체크한 모드를 설치하면 버전이 맞지 않게 될 때만 보이는 경고 상자."""
+
+    def __init__(self):
+        super().__init__()
+        self.label.setTextFormat(Qt.PlainText)
+        self.label.setWordWrap(True)
+        self.hide()
+
+    def show_issues(self, issues: list[VersionIssue]) -> None:
+        if issues:
+            self.label.setText(issues_text(issues, "설치하면", ISSUE_LIMIT))
+        self.setVisible(bool(issues))
+
+
+def open_project_page(project: dict) -> None:
+    QDesktopServices.openUrl(QUrl(project_page_url(project)))
 
 
 def rounded_icon(data: bytes, size: int = ICON_SIZE, radius: int = 7) -> QIcon | None:

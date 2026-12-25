@@ -22,7 +22,8 @@ from .modrinth_api import project_page_url
 from .mods import primary_file
 from .resolver import PlanNode, Resolver
 from .ui_common import (
-    ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, prerelease_only_tip, rounded_icon, show_result,
+    ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, prerelease_only_tip, result_text, rounded_icon,
+    show_result,
 )
 from .workers import IconWorker, ResolveWorker, SearchWorker, install_worker
 
@@ -279,7 +280,7 @@ class AddModDialog(ThreadRunner, QDialog):
         parts = []
         for label, names in (("필수로", dep.required_by), ("선택으로", dep.optional_by)):
             if names:
-                parts.append(f"이 모드를 {label} 사용하는 모드\n" + "\n".join(f"• {n}" for n in names))
+                parts.append(f"이 모드를 {label} 사용하는 모드\n" + bullet_list(names))
         return "\n\n".join(parts)
 
     def _set_idle(self, item: QTreeWidgetItem):
@@ -496,7 +497,7 @@ class AddModDialog(ThreadRunner, QDialog):
     def _on_install_done(self, ok: int, errors: list):
         self._busy = False
         self.installed_count = ok
-        show_result(self, "설치 결과", f"{ok}개 모드를 설치했습니다.", errors)
+        show_result(self, "설치 결과", result_text(ok, "설치"), errors)
         self.accept()
 
     # ================================================================ 닫기

@@ -24,12 +24,13 @@ from .modrinth_api import ModrinthError
 from .mods import LocalMod, Status, remove_mod
 from .pack_dialogs import ExportDialog, ImportDialog
 from .settings import AppSettings
-from .ui_common import BatchProgressBar, ThreadRunner, show_result, show_with_folder
+from .ui_common import BatchProgressBar, ThreadRunner, result_text, show_result, show_with_folder
 from .update_dialog import UpdateDialog
 from .workers import IconWorker, ScanWorker, TagsWorker, TaskWorker, import_worker, update_worker
 
 WINDOW_SIZE = (1100, 680)
 PACK_FILTER = "모드 목록 (*.mrpack)"
+RECHECK_TEXT = "  ·  선택이 바뀌었습니다. 다시 확인하세요."
 DEPS_TIP = ("목록의 모드에 필요하지만 설치되지 않은 의존 모드를 설치합니다.\n"
             "모드를 우클릭하면 그 모드의 의존 모드만 설치할 수 있습니다.")
 
@@ -46,7 +47,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.theme_name = theme.normalize(self.settings.theme)
         self._init_threads()
         self._busy = False
-        self._scan_prerelease = False
+        self._scan_prerelease = False     # 마지막으로 확인한 기준에 Alpha / Beta가 포함됐는지
+        self._pending_prerelease = False  # 지금 확인 중인 기준 (성공하면 위로 옮김)
         self._backup_dir: Path | None = None
         self._exported_count = 0
         self._import_gv = ""  # 가져온 목록 파일의 게임 버전
@@ -124,6 +126,8 @@ class MainWindow(ThreadRunner, QMainWindow):
             toolTip="체크하면 정식(Release) 버전뿐 아니라 Alpha / Beta 버전도 찾습니다.\n"
                     "‘업데이트 확인’을 누르면 적용되고, 모드 추가와 의존 모드 설치에도 함께 적용됩니다.")
         self.checked_version_label = QLabel("확인한 버전: —", objectName="muted")
+        self.gv_combo.currentIndexChanged.connect(self._update_checked_label)
+        self.prerelease_check.toggled.connect(self._update_checked_label)
         self.scan_btn = QPushButton("업데이트 확인", objectName="primary")
         self.scan_btn.clicked.connect(self._scan)
 
@@ -249,6 +253,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             f"<span style='color:{colors['dep_mark']}'>■</span> 필요한 모드&nbsp;&nbsp;"
             f"<span style='color:{colors['user_mark']}'>■</span> 사용하는 모드")
         self.table.set_theme_colors(colors)
+        self._update_checked_label()
         # 버튼에는 '바꿀 대상' 테마를 표시
         self.theme_btn.setText("라이트 모드" if self.theme_name == "dark" else "다크 모드")
         self.settings.theme = self.theme_name
@@ -262,7 +267,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             (self.delete_btn, "모드 삭제 (999)"),
             (self.deps_btn, "의존 모드 설치 (999)"),
             (self.update_btn, "선택 항목 업데이트 (999)"),
-            (self.checked_version_label, "확인한 버전: 88.88.88 (Alpha / Beta 포함)"),
+            (self.checked_version_label, f"확인한 버전: 88.88.88 (Alpha / Beta 포함){RECHECK_TEXT}"),
             (self.theme_btn, max("라이트 모드", "다크 모드", key=len)),
         ]
         saved = [(w, w.text()) for w, _ in worst]
@@ -283,6 +288,21 @@ class MainWindow(ThreadRunner, QMainWindow):
         n = len(self.table.checked_mods())
         self.update_btn.setText(f"선택 항목 업데이트 ({n})" if n else "선택 항목 업데이트")
         self.update_btn.setEnabled(n > 0 and not self._busy)
+
+    def _update_checked_label(self, *_):
+        """목록이 어떤 기준으로 확인한 것인지 표시. 그 뒤에 게임 버전이나 Alpha / Beta 선택을 바꿨으면 다시 확인하도록 안내."""
+        text, tip = f"확인한 버전: {self._checked_gv or '—'}", ""
+        if self._checked_gv:
+            if self._scan_prerelease:
+                text += " (Alpha / Beta 포함)"
+            selected = self.gv_combo.currentData()  # None = 자동 감지
+            if (selected and selected != self._checked_gv) or self.prerelease_check.isChecked() != self._scan_prerelease:
+                color = theme.THEMES[self.theme_name]["notice"]
+                text += f"<span style='color:{color}'>{RECHECK_TEXT.replace(' ', '&nbsp;')}</span>"
+                tip = ("목록과 모드 추가, 업데이트는 아직 이전에 확인한 기준을 따릅니다.\n"
+                       "‘업데이트 확인’을 누르면 새로 선택한 기준이 적용됩니다.")
+        self.checked_version_label.setText(text)
+        self.checked_version_label.setToolTip(tip)
 
     def _update_summary(self):
         counts = {s: 0 for s in Status}
@@ -331,7 +351,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.table.set_placeholder(EMPTY_HINT)
         self.table.set_mods([], self.dep_index)
         self._update_summary()
-        self.checked_version_label.setText("확인한 버전: —")
+        self._update_checked_label()
         self._set_busy(False, "폴더를 바꿨습니다. ‘업데이트 확인’을 누르세요.")
 
     def _warn_no_folder(self):
@@ -351,11 +371,11 @@ class MainWindow(ThreadRunner, QMainWindow):
             self._warn_no_folder()
             return
         self._save_settings()
-        self._scan_prerelease = self.prerelease_check.isChecked()
+        self._pending_prerelease = self.prerelease_check.isChecked()
         self._set_busy(True, "업데이트 확인 시작…")
         self.table.set_placeholder("모드를 확인하는 중…")
         worker = ScanWorker(self.folder, LOADER, self.gv_combo.currentData(),
-                            self.releases, self._scan_prerelease)
+                            self.releases, self._pending_prerelease)
         self._start(worker, progress=self._on_scan_progress,
                     done=self._on_scan_done, failed=self._on_scan_failed)
 
@@ -376,6 +396,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.mods = mods
         self.dep_index = DependencyIndex(mods, projects)
         self._checked_gv = game_version
+        self._scan_prerelease = self._pending_prerelease
         if game_version:
             self.settings.game_version = game_version
         self.table.set_placeholder("이 폴더에 .jar 파일이 없습니다." if not mods else EMPTY_HINT)
@@ -385,8 +406,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         if not self.releases:  # 시작할 때 버전 목록을 못 받았으면(인터넷 끊김 등) 다시 받기
             self._start(TagsWorker(), done=self._on_tags, failed=self._on_tags_failed)
 
-        suffix = " (Alpha / Beta 포함)" if game_version and self._scan_prerelease else ""
-        self.checked_version_label.setText(f"확인한 버전: {game_version or '—'}{suffix}")
+        self._update_checked_label()
         if not mods:
             self.status_label.setText("이 폴더에 .jar 파일이 없습니다.")
             return
@@ -421,7 +441,7 @@ class MainWindow(ThreadRunner, QMainWindow):
 
     def _on_update_done(self, ok: int, errors: list):
         self._set_busy(False, f"업데이트 완료: 성공 {ok}, 실패 {len(errors)}")
-        show_result(self, "업데이트 결과", f"{ok}개 모드를 업데이트했습니다.", errors,
+        show_result(self, "업데이트 결과", result_text(ok, "업데이트"), errors,
                     self._backup_dir if ok else None)
         self._scan()  # 결과 반영
 
@@ -470,7 +490,7 @@ class MainWindow(ThreadRunner, QMainWindow):
             except ModrinthError as e:
                 errors.append((m.title, str(e)))
         ok = len(targets) - len(errors)
-        show_result(self, "삭제 결과", f"{ok}개 모드를 삭제했습니다.", errors, backup_dir if ok else None)
+        show_result(self, "삭제 결과", result_text(ok, "삭제"), errors, backup_dir if ok else None)
         self._scan()  # 목록에 반영
 
     # ================================================================ 모드 목록 파일 (.mrpack)
@@ -540,7 +560,7 @@ class MainWindow(ThreadRunner, QMainWindow):
     def _on_import_done(self, ok: int, errors: list):
         self._set_busy(False, f"목록 가져오기 완료: 성공 {ok}, 실패 {len(errors)}")
         replaced = self._backup_dir is not None and self._backup_dir.is_dir()
-        show_result(self, "목록 가져오기", f"{ok}개 모드를 설치했습니다.", errors,
+        show_result(self, "목록 가져오기", result_text(ok, "설치"), errors,
                     self._backup_dir if replaced else None)
         if (i := self.gv_combo.findData(self._import_gv)) >= 0:  # 가져온 목록의 게임 버전으로 확인
             self.gv_combo.setCurrentIndex(i)

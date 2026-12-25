@@ -81,13 +81,31 @@ def bullet_list(lines: list[str], limit: int = LIST_LIMIT) -> str:
     return "\n".join(out)
 
 
+def result_text(ok: int, action: str) -> str:
+    return f"{ok}개 모드를 {action}했습니다." if ok else f"모드를 {action}하지 못했습니다."
+
+
+def error_list(errors: list[tuple[str, str]], limit: int = 6, names: int = 5) -> str:
+    """실패 목록. 이유가 같은 모드(인터넷 끊김 등)는 한 줄로 묶어 창이 화면보다 길어지지 않게 함."""
+    groups: dict[str, list[str]] = {}
+    for name, err in errors:
+        groups.setdefault(err, []).append(name)
+    lines = []
+    for err, titles in list(groups.items())[:limit]:
+        more = f" 외 {len(titles) - names}개" if len(titles) > names else ""
+        lines.append(f"• {', '.join(titles[:names])}{more}: {err}")
+    if rest := sum(len(t) for t in list(groups.values())[limit:]):
+        lines.append(f"… 외 {rest}개")
+    return "\n".join(lines)
+
+
 def show_result(parent: QWidget, title: str, message: str, errors: list[tuple[str, str]],
                 backup_dir: Path | None = None) -> None:
     """작업 결과 알림. 실패가 있으면 경고 창에 목록을 덧붙이고, 백업했으면 '백업 폴더 열기' 버튼을 넣습니다."""
     if backup_dir:
         message += f"\n\n기존 파일은 모드 폴더 안 backup 폴더에 보관했습니다.\n{backup_dir.name}"
     if errors:
-        message += "\n\n실패:\n" + "\n".join(f"• {name}: {err}" for name, err in errors)
+        message += f"\n\n실패 {len(errors)}개:\n" + error_list(errors)
     has_backup = backup_dir is not None and backup_dir.is_dir()
     show_with_folder(parent, title, message, backup_dir if has_backup else None, "백업 폴더 열기", bool(errors))
 

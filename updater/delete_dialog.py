@@ -11,6 +11,7 @@ from .mods import LocalMod
 from .ui_common import bullet_list
 
 LIST_LIMIT = 12
+BROKEN_LIMIT = 8
 
 
 class DeleteDialog(QDialog):
@@ -36,7 +37,7 @@ class DeleteDialog(QDialog):
             box_lay.setContentsMargins(12, 10, 12, 10)
             lines = ["⚠ 삭제할 모드를 필수로 사용하는 모드가 있습니다.",
                      "삭제하면 게임이 실행되지 않을 수 있습니다."]
-            lines += [f"  • {user.title}  →  {gone.title}" for user, gone in broken]
+            lines.append(bullet_list([f"{user.title}  →  {gone.title}" for user, gone in broken], BROKEN_LIMIT))
             box_lay.addWidget(QLabel("\n".join(lines), objectName="warn"))
             lay.addWidget(box)
 

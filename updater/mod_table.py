@@ -26,6 +26,7 @@ STATUS_LABEL = {
 STATUS_ORDER = {s: i for i, s in enumerate((Status.DUPLICATE, Status.OUTDATED, Status.CHANGE, Status.INCOMPATIBLE,
                                             Status.UP_TO_DATE, Status.UNKNOWN))}
 CHANGE_TIP = "설치된 모드보다 낮은 게임 버전을 선택했습니다.\n선택한 게임 버전용으로 바꾸려면 직접 체크하세요."
+TIP_LIMIT = 15  # 툴팁에 나열할 '사용하는 모드'의 최대 개수
 KIND_LABEL = {"required": "필수", "optional": "선택"}
 
 
@@ -59,7 +60,9 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
                 lines.append(entry(f"{text} (미설치)", DEPS_WARN if d.kind == "required" else DEPS_NOTICE))
     if users := index.users(mod):
         lines.append("이 모드를 사용하는 모드")
-        lines += [entry(f"{u.title} — {KIND_LABEL[k]}") for u, k in users]
+        lines += [entry(f"{u.title} — {KIND_LABEL[k]}") for u, k in users[:TIP_LIMIT]]
+        if len(users) > TIP_LIMIT:
+            lines.append(f"&nbsp;&nbsp;… 외 {len(users) - TIP_LIMIT}개")
     if conflicts := index.conflicts(mod):
         lines.append("함께 쓸 수 없는 모드 (설치됨)")
         lines += [entry(index.title(pid), DEPS_WARN) for pid in conflicts]

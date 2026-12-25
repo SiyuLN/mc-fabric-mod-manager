@@ -224,7 +224,7 @@ def download_file(url: str, dest: Path, hashes: dict[str, str],
                     progress_cb(received, total)
     except (OSError, http.client.HTTPException) as e:
         dest.unlink(missing_ok=True)
-        raise ModrinthError(f"파일을 다운로드하지 못했습니다. ({e})") from e
+        raise ModrinthError(f"파일을 다운로드하지 못했습니다. ({getattr(e, 'strerror', None) or e})") from e
     except BaseException:
         dest.unlink(missing_ok=True)
         raise

@@ -271,6 +271,8 @@ def _primary_target(version: dict | None, folder: Path) -> tuple[dict, Path]:
 
 def _download_part(file: dict, target: Path, progress_cb: ByteProgress | None) -> Path:
     """.part 로 받아서 해시 검증 (마인크래프트는 .jar만 로드하므로 안전)."""
+    if not target.parent.is_dir():
+        raise ModrinthError("모드 폴더를 찾을 수 없습니다.")
     tmp = target.with_name(target.name + ".part")
     api.download_file(file["url"], tmp, file["hashes"], progress_cb)
     return tmp
@@ -309,8 +311,11 @@ def remove_mod(mod: LocalMod, backup_dir: Path | None) -> None:
             _move_to_backup(mod.path, backup_dir)
         else:
             mod.path.unlink()
+    except FileNotFoundError as e:
+        raise ModrinthError("파일을 찾을 수 없습니다. 이미 삭제되었거나 이름이 바뀌었습니다.") from e
     except OSError as e:
-        raise ModrinthError(f"파일을 옮기거나 지우지 못했습니다. 게임이 실행 중이면 종료하고 다시 시도하세요. ({e})") from e
+        raise ModrinthError("파일을 옮기거나 지우지 못했습니다. 게임이 실행 중이면 종료하고 다시 시도하세요. "
+                            f"({e.strerror or e})") from e
 
 
 def _move_to_backup(path: Path, backup_dir: Path) -> Path:

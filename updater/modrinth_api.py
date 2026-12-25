@@ -64,33 +64,41 @@ def _open(req: urllib.request.Request, timeout: float = TIMEOUT, retries: int = 
     for attempt in range(retries + 1):
         try:
             return _opener.open(req, timeout=timeout)
-        except urllib.error.HTTPError as e:
-            if e.code == 429 and attempt < retries:
-                try:
-                    wait = int(e.headers.get("X-Ratelimit-Reset") or 5)
-                except ValueError:
-                    wait = 5
-                time.sleep(min(max(wait, 1), 60))
-                continue
-            if e.code in (502, 503, 504) and attempt < retries:  # 서버의 일시적인 오류
-                time.sleep(1 + attempt)
-                continue
-            if e.code == 410:  # Modrinth가 이 API 버전을 완전히 종료했을 때
-                raise ModrinthError("Modrinth API가 바뀌어 이 버전의 프로그램에서는 사용할 수 없습니다. "
-                                    "새 버전이 있는지 확인하세요.") from e
-            if e.code == 429:
-                raise ModrinthError("Modrinth에 요청을 너무 많이 보냈습니다. 잠시 후 다시 시도하세요.") from e
-            if e.code >= 500:
-                raise ModrinthError(f"서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도하세요. (HTTP {e.code})") from e
-            raise ModrinthError(f"HTTP {e.code} {e.reason}: {req.full_url}") from e
-        except (urllib.error.URLError, ConnectionError) as e:
-            reason = getattr(e, "reason", e)
-            if isinstance(reason, DROPPED) and attempt < retries:  # 연결이 잠깐 끊김 (인터넷이 없는 것과는 다름)
-                time.sleep(1 + attempt)
-                continue
-            raise ModrinthError(f"서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.\n({reason})") from e
-        except TimeoutError as e:
-            raise ModrinthError("서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.") from e
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            wait = _retry_wait(e, attempt)
+            if wait is None or attempt == retries:
+                raise ModrinthError(_error_text(e, req.full_url)) from e
+            time.sleep(wait)
+
+
+def _retry_wait(e: Exception, attempt: int) -> float | None:
+    """다시 시도하기 전에 기다릴 시간(초). 다시 해도 소용없는 오류면 None."""
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code == 429:
+            try:
+                wait = int(e.headers.get("X-Ratelimit-Reset") or 5)
+            except ValueError:
+                wait = 5
+            return min(max(wait, 1), 60)
+        return 1 + attempt if e.code in (502, 503, 504) else None  # 서버의 일시적인 오류
+    # 연결이 잠깐 끊김 (인터넷이 없는 것과는 다름)
+    return 1 + attempt if isinstance(getattr(e, "reason", e), DROPPED) else None
+
+
+def _error_text(e: Exception, url: str) -> str:
+    """사용자에게 보여 줄 안내 문구."""
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code == 410:  # Modrinth가 이 API 버전을 완전히 종료했을 때
+            return ("Modrinth API가 바뀌어 이 버전의 프로그램에서는 사용할 수 없습니다. "
+                    "새 버전이 있는지 확인하세요.")
+        if e.code == 429:
+            return "Modrinth에 요청을 너무 많이 보냈습니다. 잠시 후 다시 시도하세요."
+        if e.code >= 500:
+            return f"서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도하세요. (HTTP {e.code})"
+        return f"HTTP {e.code} {e.reason}: {url}"
+    if isinstance(e, TimeoutError):
+        return "서버가 응답하지 않습니다. 잠시 후 다시 시도하세요."
+    return f"서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.\n({getattr(e, 'reason', e)})"
 
 
 def _api(method: str, path: str, *, params: dict | None = None, body: dict | None = None):

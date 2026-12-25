@@ -27,10 +27,11 @@ from .pack_dialogs import ExportDialog, ImportDialog
 from .settings import AppSettings
 from .ui_common import BatchProgressBar, ThreadRunner, result_text, show_result, show_with_folder
 from .update_dialog import UpdateDialog
-from .workers import IconWorker, ScanWorker, TaskWorker, import_worker, update_worker
+from .workers import BatchWorker, IconWorker, ScanWorker, TaskWorker, import_worker, update_worker
 
 WINDOW_SIZE = (1100, 680)
 PACK_FILTER = "모드 목록 (*.mrpack)"
+NO_JARS_TEXT = "이 폴더에 .jar 파일이 없습니다."
 RECHECK_TEXT = "  ·  선택이 바뀌었습니다. 다시 확인하세요."
 DEPS_TIP = ("목록의 모드에 필요하지만 설치되지 않은 의존 모드를 설치합니다.\n"
             "모드를 우클릭하면 그 모드의 의존 모드만 설치할 수 있습니다.")
@@ -247,6 +248,24 @@ class MainWindow(ThreadRunner, QMainWindow):
         if text:
             self.status_label.setText(text)
 
+    def _show_failure(self, title: str, msg: str):
+        self._set_busy(False, title)
+        QMessageBox.critical(self, title, msg)
+
+    def _start_batch(self, worker: BatchWorker, text: str, done):
+        """여러 모드를 차례로 내려받는 작업 시작 (업데이트, 목록 가져오기)."""
+        self._set_busy(True, text)
+        self.progress.start_batch(len(worker.items))
+        self._start(worker, progress=self._on_batch_progress, file_progress=self.progress.set_bytes, done=done)
+
+    def _on_batch_progress(self, i: int, n: int, title: str):
+        self.progress.set_item(i)
+        self.status_label.setText(f"다운로드 중 ({i + 1}/{n}) · {title}")
+
+    def _new_backup_dir(self) -> Path | None:
+        """‘기존 파일 백업’이 켜져 있으면 이번 작업에서 쓸 백업 폴더."""
+        return new_backup_dir(self.folder) if self.backup_check.isChecked() else None
+
     def _apply_theme(self, name: str):
         self.theme_name = theme.normalize(name)
         colors = theme.apply(QApplication.instance(), self.theme_name)
@@ -392,9 +411,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.status_label.setText(text)
 
     def _on_scan_failed(self, msg: str):
-        self._set_busy(False, "업데이트 확인 실패")
         self.table.set_placeholder(EMPTY_HINT)
-        QMessageBox.critical(self, "업데이트 확인 실패", msg)
+        self._show_failure("업데이트 확인 실패", msg)
 
     def _on_scan_done(self, mods: list[LocalMod], game_version: str, projects: dict):
         self.mods = mods
@@ -403,7 +421,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self._scan_prerelease = self._pending_prerelease
         if game_version:
             self.settings.game_version = game_version
-        self.table.set_placeholder("이 폴더에 .jar 파일이 없습니다." if not mods else EMPTY_HINT)
+        self.table.set_placeholder(EMPTY_HINT if mods else NO_JARS_TEXT)
         self.table.set_mods(mods, self.dep_index, game_version)
         self._update_summary()
         self._set_busy(False)
@@ -411,21 +429,21 @@ class MainWindow(ThreadRunner, QMainWindow):
             self._load_releases()
 
         self._update_checked_label()
-        if not mods:
-            self.status_label.setText("이 폴더에 .jar 파일이 없습니다.")
-            return
-        if game_version:
-            conflicts = sum(self.dep_index.has_conflict(m) for m in mods)
-            self.status_label.setText(f"업데이트 확인 완료 · {datetime.now():%H:%M:%S}"
-                                      + (f" · 충돌하는 모드 {conflicts}개" if conflicts else "")
-                                      + (" · Fabric API가 없습니다" if self.dep_index.lacks_fabric_api else ""))
-        else:
-            self.status_label.setText("게임 버전을 알아내지 못했습니다. 게임 버전을 직접 선택하고 다시 확인하세요.")
-
+        self.status_label.setText(self._scan_result_text())
         urls = {m.project_id: m.project["icon_url"] for m in mods
                 if m.project and m.project.get("icon_url") and not self.table.has_icon(m.project_id)}
         if urls:
             self._start(IconWorker(urls), icon_ready=self.table.set_icon)
+
+    def _scan_result_text(self) -> str:
+        if not self.mods:
+            return NO_JARS_TEXT
+        if not self._checked_gv:
+            return "게임 버전을 알아내지 못했습니다. 게임 버전을 직접 선택하고 다시 확인하세요."
+        conflicts = sum(self.dep_index.has_conflict(m) for m in self.mods)
+        return (f"업데이트 확인 완료 · {datetime.now():%H:%M:%S}"
+                + (f" · 충돌하는 모드 {conflicts}개" if conflicts else "")
+                + (" · Fabric API가 없습니다" if self.dep_index.lacks_fabric_api else ""))
 
     # ================================================================ 업데이트
     def _update_selected(self):
@@ -433,20 +451,13 @@ class MainWindow(ThreadRunner, QMainWindow):
         if not mods or not self._confirm_update(mods):
             return
         self._save_settings()
-        self._backup_dir = new_backup_dir(self.folder) if self.backup_check.isChecked() else None
-        self._set_busy(True, "업데이트 시작…")
-        self.progress.start_batch(len(mods))
-        self._start(update_worker(mods, self._backup_dir), progress=self._on_update_progress,
-                    file_progress=self.progress.set_bytes, done=self._on_update_done)
+        self._backup_dir = self._new_backup_dir()
+        self._start_batch(update_worker(mods, self._backup_dir), "업데이트 시작…", self._on_update_done)
 
     def _confirm_update(self, mods: list[LocalMod]) -> bool:
         issues = self.dep_index.versions.new_issues({m.path for m in mods})
         dialog = UpdateDialog(self, mods, self.table.icons, self.backup_check.isChecked(), issues)
         return dialog.exec() == QDialog.Accepted
-
-    def _on_update_progress(self, i: int, n: int, title: str):
-        self.progress.set_item(i)
-        self.status_label.setText(f"다운로드 중 ({i + 1}/{n}) · {title}")
 
     def _on_update_done(self, ok: int, errors: list):
         self._set_busy(False, f"업데이트 완료: 성공 {ok}, 실패 {len(errors)}")
@@ -487,12 +498,11 @@ class MainWindow(ThreadRunner, QMainWindow):
         mods = self.table.selected_mods()
         if self._busy or not mods:
             return
-        backup = self.backup_check.isChecked()
-        dialog = DeleteDialog(self, mods, self.dep_index, backup)
+        dialog = DeleteDialog(self, mods, self.dep_index, self.backup_check.isChecked())
         if dialog.exec() != QDialog.Accepted:
             return
         targets = dialog.removal()
-        backup_dir = new_backup_dir(self.folder) if backup else None
+        backup_dir = self._new_backup_dir()
         errors = []
         for m in targets:
             try:
@@ -527,12 +537,7 @@ class MainWindow(ThreadRunner, QMainWindow):
                          path.parent, "폴더 열기")
 
     def _on_export_failed(self, msg: str):
-        self._set_busy(False, "목록 내보내기 실패")
-        QMessageBox.critical(self, "목록 내보내기 실패", msg)
-
-    def _on_import_failed(self, msg: str):
-        self._set_busy(False, "목록 가져오기 실패")
-        QMessageBox.critical(self, "목록 가져오기 실패", msg)
+        self._show_failure("목록 내보내기 실패", msg)
 
     def _import_pack(self):
         if self._busy:
@@ -548,24 +553,23 @@ class MainWindow(ThreadRunner, QMainWindow):
         self._start(TaskWorker(partial(plan_import, Path(path), self.folder)),
                     done=self._on_import_planned, failed=self._on_import_failed)
 
+    def _on_import_failed(self, msg: str):
+        self._show_failure("목록 가져오기 실패", msg)
+
     def _on_import_planned(self, plan: ImportPlan):
         self._set_busy(False, "모드 목록 확인 완료")
         if not plan.items:
             QMessageBox.information(self, "목록 가져오기", "이 파일에는 설치할 모드가 없습니다.")
             return
-        backup = self.backup_check.isChecked()
-        dialog = ImportDialog(self, plan, backup, theme.THEMES[self.theme_name])
+        dialog = ImportDialog(self, plan, self.backup_check.isChecked(), theme.THEMES[self.theme_name])
         if dialog.exec() != QDialog.Accepted:
             return
         items = dialog.chosen()
         self._save_settings()
         self._import_gv = plan.pack.game_version
-        self._backup_dir = new_backup_dir(self.folder) if backup else None
-        self._set_busy(True, "모드 설치 시작…")
-        self.progress.start_batch(len(items))
-        self._start(import_worker(items, plan.pack.path, self.folder, self._backup_dir),
-                    progress=self._on_update_progress, file_progress=self.progress.set_bytes,
-                    done=self._on_import_done)
+        self._backup_dir = self._new_backup_dir()
+        self._start_batch(import_worker(items, plan.pack.path, self.folder, self._backup_dir), "모드 설치 시작…",
+                          self._on_import_done)
 
     def _on_import_done(self, ok: int, errors: list):
         self._set_busy(False, f"목록 가져오기 완료: 성공 {ok}, 실패 {len(errors)}")

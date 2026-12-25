@@ -68,4 +68,6 @@ powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 
 ---
 
-이 프로그램은 개인이 만든 비공식 도구이며 Mojang, Microsoft, Modrinth, Fabric과 관련이 없습니다.
+이 프로그램은 AI를 사용해서 만들었습니다.
+
+개인이 만든 비공식 도구이며 Mojang, Microsoft, Modrinth, Fabric과 관련이 없습니다.

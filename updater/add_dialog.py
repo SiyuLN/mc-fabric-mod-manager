@@ -83,29 +83,38 @@ class AddModDialog(ThreadRunner, QDialog):
 
     # ================================================================ 화면
     def _build_ui(self):
+        preset = self.preset is not None
         lay = dialog_layout(self, spacing=12)
-
-        title = QLabel("설치되지 않은 의존 모드" if self.preset is not None else "Modrinth에서 모드 검색",
-                       objectName="dialogTitle")
+        lay.addWidget(QLabel("설치되지 않은 의존 모드" if preset else "Modrinth에서 모드 검색", objectName="dialogTitle"))
         basis = f"Fabric · {self.game_version} 기준" + (" · Alpha / Beta 포함" if self.include_prerelease else "")
-        lay.addWidget(title)
         lay.addWidget(QLabel(basis, objectName="muted"))
+        lay.addLayout(self._build_search_row())
+        if preset:  # 의존 모드 설치: 검색 없음
+            self.query_edit.hide()
+            self.search_btn.hide()
+        self.tree = self._build_tree("사용하는 모드" if preset else "설명")
+        lay.addWidget(self.tree, 1)
+        lay.addLayout(self._build_hint_row(
+            "빨간색은 필수 의존 모드(미리 체크됨), 주황색은 선택 의존 모드입니다." if preset else
+            "모드를 체크하면 의존 모드도 함께 표시됩니다. 필수 의존 모드는 자동으로 체크됩니다."))
+        self.issue_box = IssueBox()
+        lay.addWidget(self.issue_box)
+        lay.addLayout(self._build_footer())
 
-        row = QHBoxLayout()
+    def _build_search_row(self) -> QHBoxLayout:
         self.query_edit = QLineEdit(placeholderText="모드 이름으로 검색 (비워 두면 인기 모드)",
                                     clearButtonEnabled=True)
         self.query_edit.returnPressed.connect(self._search)
         self.search_btn = QPushButton("검색", objectName="primary")
         self.search_btn.clicked.connect(self._search)
+        row = QHBoxLayout()
         row.addWidget(self.query_edit, 1)
         row.addWidget(self.search_btn)
-        lay.addLayout(row)
-        if self.preset is not None:  # 의존 모드 설치: 검색 없음
-            self.query_edit.hide()
-            self.search_btn.hide()
+        return row
 
-        t = self.tree = LinkTree()
-        t.setHeaderLabels(["모드", "사용하는 모드" if self.preset is not None else "설명", "상태 / 설치할 버전"])
+    def _build_tree(self, info_header: str) -> LinkTree:
+        t = LinkTree()
+        t.setHeaderLabels(["모드", info_header, "상태 / 설치할 버전"])
         t.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         t.child_icon_size = CHILD_ICON_SIZE
         t.setUniformRowHeights(False)
@@ -120,36 +129,31 @@ class AddModDialog(ThreadRunner, QDialog):
         t.setColumnWidth(self.COL_STATE, 180)
         t.itemChanged.connect(self._on_item_changed)
         t.link_clicked.connect(self._open_page)
-        lay.addWidget(t, 1)
+        return t
 
-        more_row = QHBoxLayout()
-        self.hint_label = QLabel(
-            "빨간색은 필수 의존 모드(미리 체크됨), 주황색은 선택 의존 모드입니다."
-            if self.preset is not None else
-            "모드를 체크하면 의존 모드도 함께 표시됩니다. 필수 의존 모드는 자동으로 체크됩니다.",
-            objectName="muted")
+    def _build_hint_row(self, hint: str) -> QHBoxLayout:
+        self.hint_label = QLabel(hint, objectName="muted")
         self.more_btn = QPushButton("더 보기", objectName="small")
         self.more_btn.clicked.connect(lambda: self._search(more=True))
         self.more_btn.hide()
-        more_row.addWidget(self.hint_label, 1)
-        more_row.addWidget(self.more_btn)
-        lay.addLayout(more_row)
+        row = QHBoxLayout()
+        row.addWidget(self.hint_label, 1)
+        row.addWidget(self.more_btn)
+        return row
 
-        self.issue_box = IssueBox()
-        lay.addWidget(self.issue_box)
-
-        bottom = QHBoxLayout()
+    def _build_footer(self) -> QHBoxLayout:
         self.status_label = QLabel("", objectName="muted")
         self.progress = BatchProgressBar(200)
         self.install_btn = QPushButton("설치", objectName="primary", enabled=False)
         self.install_btn.clicked.connect(self._install)
         self.close_btn = QPushButton("닫기")
         self.close_btn.clicked.connect(self.reject)
-        bottom.addWidget(self.status_label, 1)
-        bottom.addWidget(self.progress)
-        bottom.addWidget(self.install_btn)
-        bottom.addWidget(self.close_btn)
-        lay.addLayout(bottom)
+        row = QHBoxLayout()
+        row.addWidget(self.status_label, 1)
+        row.addWidget(self.progress)
+        row.addWidget(self.install_btn)
+        row.addWidget(self.close_btn)
+        return row
 
     @contextmanager
     def _quiet(self):

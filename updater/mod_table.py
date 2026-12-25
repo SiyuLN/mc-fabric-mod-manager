@@ -4,7 +4,7 @@ from __future__ import annotations
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
@@ -128,7 +128,6 @@ class ModTable(LinkMixin, QTableWidget):
     rows_selected = Signal(int)        # 선택(하이라이트)된 행 수
     delete_requested = Signal()        # 우클릭 → 삭제
     install_deps_requested = Signal()  # 우클릭 → 선택한 모드의 미설치 의존 모드 설치
-    highlight_changed = Signal(bool)   # 관련 모드 색 표시 중인지
 
     def __init__(self, parent=None):
         super().__init__(0, len(self.HEADERS), parent)
@@ -197,64 +196,69 @@ class ModTable(LinkMixin, QTableWidget):
         self._index = index
         self._rows_by_project.clear()
         ordered = sorted(mods, key=lambda m: (STATUS_ORDER[m.status], m.title.lower(), m.path.name.lower()))
-        self.blockSignals(True)
-        self.clearSelection()
-        self._set_hover(QModelIndex())
-        self.setRowCount(0)
-        self.setRowCount(len(ordered))
-        for row, mod in enumerate(ordered):
-            self._fill_row(row, mod)
-        self._recolor()
-        self.blockSignals(False)
+        with QSignalBlocker(self):
+            self.clearSelection()
+            self._set_hover(QModelIndex())
+            self.setRowCount(0)
+            self.setRowCount(len(ordered))
+            for row, mod in enumerate(ordered):
+                self._fill_row(row, mod)
+            self._recolor()
         self._apply_filter()
         self.selection_changed.emit()
         self._on_row_selection()
 
     def _fill_row(self, row: int, mod: LocalMod) -> None:
-        outdated = mod.status is Status.OUTDATED
-
-        check = QTableWidgetItem()
-        check.setData(Qt.UserRole, mod)
-        # 바꿀 버전이 없으면 비활성화된 체크박스로 표시. 버전 변경과 충돌하는 업데이트는 직접 골라야 함
-        blocked = self._blocked.get(mod.path)
-        replaceable = outdated or mod.status is Status.CHANGE
-        check.setFlags(Qt.ItemIsUserCheckable | (Qt.ItemIsEnabled if replaceable else Qt.NoItemFlags))
-        check.setCheckState(Qt.Checked if outdated and not blocked else Qt.Unchecked)
-        self.setItem(row, self.COL_CHECK, check)
-
-        name = QTableWidgetItem(mod.title)
         if pid := mod.project_id:
             self._rows_by_project.setdefault(pid, []).append(row)
-            if pid in self._icons:
-                name.setIcon(self._icons[pid])
-        self.setItem(row, self.COL_NAME, name)
-
+        self.setItem(row, self.COL_CHECK, self._check_item(mod))
+        self.setItem(row, self.COL_NAME, self._name_item(mod))
         current = QTableWidgetItem(mod.current_version or "—")
         current.setToolTip(mod.path.name)
         self.setItem(row, self.COL_CURRENT, current)
-
-        latest = QTableWidgetItem(mod.latest_version or "—")
-        if file := primary_file(mod.latest):
-            latest.setToolTip(file["filename"])
-        if outdated:
-            font = latest.font()
-            font.setBold(True)
-            latest.setFont(font)
-        self.setItem(row, self.COL_LATEST, latest)
-
+        self.setItem(row, self.COL_LATEST, self._latest_item(mod))
         self.setItem(row, self.COL_DEPS, self._deps_item(mod))
-        status = QTableWidgetItem(STATUS_LABEL[mod.status])
-        if blocked:
-            status.setText("↑  충돌 예상")
-            status.setToolTip(blocked_tooltip(blocked))
+        self.setItem(row, self.COL_STATUS, self._status_item(mod))
+
+    def _check_item(self, mod: LocalMod) -> QTableWidgetItem:
+        """바꿀 버전이 없으면 비활성화된 체크박스로 표시. 버전 변경과 충돌하는 업데이트는 직접 골라야 함."""
+        item = QTableWidgetItem()
+        item.setData(Qt.UserRole, mod)
+        outdated = mod.status is Status.OUTDATED
+        replaceable = outdated or mod.status is Status.CHANGE
+        item.setFlags(Qt.ItemIsUserCheckable | (Qt.ItemIsEnabled if replaceable else Qt.NoItemFlags))
+        item.setCheckState(Qt.Checked if outdated and mod.path not in self._blocked else Qt.Unchecked)
+        return item
+
+    def _name_item(self, mod: LocalMod) -> QTableWidgetItem:
+        item = QTableWidgetItem(mod.title)
+        if mod.project_id in self._icons:
+            item.setIcon(self._icons[mod.project_id])
+        return item
+
+    def _latest_item(self, mod: LocalMod) -> QTableWidgetItem:
+        item = QTableWidgetItem(mod.latest_version or "—")
+        if file := primary_file(mod.latest):
+            item.setToolTip(file["filename"])
+        if mod.status is Status.OUTDATED:
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+        return item
+
+    def _status_item(self, mod: LocalMod) -> QTableWidgetItem:
+        text, tip = STATUS_LABEL[mod.status], ""
+        if blocked := self._blocked.get(mod.path):
+            text, tip = "↑  충돌 예상", blocked_tooltip(blocked)
         elif mod.status is Status.CHANGE:
-            status.setToolTip(CHANGE_TIP)
+            tip = CHANGE_TIP
         elif mod.status is Status.DUPLICATE:
-            status.setToolTip(duplicate_tooltip(mod))
+            tip = duplicate_tooltip(mod)
         elif mod.status is Status.INCOMPATIBLE and mod.prerelease_only:
-            status.setText("정식 버전 없음")
-            status.setToolTip(prerelease_only_tip(self._game_version))
-        self.setItem(row, self.COL_STATUS, status)
+            text, tip = "정식 버전 없음", prerelease_only_tip(self._game_version)
+        item = QTableWidgetItem(text)
+        item.setToolTip(tip)
+        return item
 
     def _deps_item(self, mod: LocalMod) -> QTableWidgetItem:
         index = self._index
@@ -297,11 +301,10 @@ class ModTable(LinkMixin, QTableWidget):
 
     def set_all_checked(self, checked: bool) -> None:
         """보이는 행 중 체크 가능한 것만."""
-        self.blockSignals(True)
-        for r in range(self.rowCount()):
-            if self._is_checkable(r) and not self.isRowHidden(r):
-                self.item(r, self.COL_CHECK).setCheckState(Qt.Checked if checked else Qt.Unchecked)
-        self.blockSignals(False)
+        with QSignalBlocker(self):
+            for r in range(self.rowCount()):
+                if self._is_checkable(r) and not self.isRowHidden(r):
+                    self.item(r, self.COL_CHECK).setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self.selection_changed.emit()
 
     # ---------- 표시 ----------
@@ -316,9 +319,8 @@ class ModTable(LinkMixin, QTableWidget):
 
     def set_theme_colors(self, colors: dict) -> None:
         self._colors = colors
-        self.blockSignals(True)
-        self._recolor()
-        self.blockSignals(False)
+        with QSignalBlocker(self):
+            self._recolor()
         self._on_row_selection()
 
     def _recolor(self) -> None:
@@ -340,27 +342,26 @@ class ModTable(LinkMixin, QTableWidget):
         """모드 하나를 고르면 그 모드가 필요로 하는 모드 / 그 모드를 쓰는 모드를 색으로 표시."""
         rows = self._selected_rows()
         self.rows_selected.emit(len(rows))
-        self.blockSignals(True)
-        clear = QBrush()
-        for r in range(self.rowCount()):
-            for c in range(self.columnCount()):
-                self.item(r, c).setBackground(clear)
-        highlighted = False
-        if len(rows) == 1 and self._index and self._colors:
-            mod = self.mod_at(rows[0])
-            needs = {d.project_id for d in self._index.needs(mod)}
-            users = {u.path for u, _ in self._index.users(mod)}
+        with QSignalBlocker(self):
             for r in range(self.rowCount()):
-                other = self.mod_at(r)
-                color = (self._colors["dep_bg"] if self._index.project_id(other) in needs
-                         else self._colors["user_bg"] if other.path in users else None)
-                if color:
-                    highlighted = True
-                    for c in range(self.columnCount()):
-                        self.item(r, c).setBackground(QColor(color))
-        self.blockSignals(False)
+                self._set_row_background(r, QBrush())
+            if len(rows) == 1 and self._index and self._colors:
+                self._highlight_related(self.mod_at(rows[0]))
         self.viewport().update()  # 체크박스 칸의 선택 배경도 다시 그리기
-        self.highlight_changed.emit(highlighted)
+
+    def _highlight_related(self, mod: LocalMod) -> None:
+        needs = {d.project_id for d in self._index.needs(mod)}
+        users = {u.path for u, _ in self._index.users(mod)}
+        for r in range(self.rowCount()):
+            other = self.mod_at(r)
+            if self._index.project_id(other) in needs:
+                self._set_row_background(r, QColor(self._colors["dep_bg"]))
+            elif other.path in users:
+                self._set_row_background(r, QColor(self._colors["user_bg"]))
+
+    def _set_row_background(self, row: int, background: QBrush | QColor) -> None:
+        for c in range(self.columnCount()):
+            self.item(row, c).setBackground(background)
 
     @property
     def icons(self) -> dict[str, QIcon]:

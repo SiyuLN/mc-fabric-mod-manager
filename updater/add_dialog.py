@@ -21,7 +21,9 @@ from .links import LinkTree
 from .modrinth_api import project_page_url
 from .mods import primary_file
 from .resolver import PlanNode, Resolver
-from .ui_common import ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, rounded_icon, show_result
+from .ui_common import (
+    ICON_SIZE, BatchProgressBar, ThreadRunner, bullet_list, prerelease_only_tip, rounded_icon, show_result,
+)
 from .workers import IconWorker, ResolveWorker, SearchWorker, install_worker
 
 ROLE_PID = Qt.UserRole        # 검색 결과(최상위) 항목의 project_id
@@ -64,6 +66,7 @@ class AddModDialog(ThreadRunner, QDialog):
         self._icons: dict[str, QIcon] = {}         # project_id -> 최상위 항목용 아이콘
         self._child_icons: dict[str, QIcon] = {}   # project_id -> 하위 의존 모드용 작은 아이콘
         self._offset = 0
+        self._search_worker: SearchWorker | None = None  # 가장 최근 검색
         self._busy = False
         self._updating = False  # 코드에서 체크를 바꿀 때 itemChanged 무시
         self._build_ui()
@@ -178,11 +181,18 @@ class AddModDialog(ThreadRunner, QDialog):
         self.search_btn.setEnabled(False)
         self.more_btn.setEnabled(False)
         self.status_label.setText("검색 중…")
-        self._start(SearchWorker(self.query_edit.text().strip(), LOADER, self.game_version,
-                                 offset, PAGE_SIZE),
+        self._search_worker = SearchWorker(self.query_edit.text().strip(), LOADER, self.game_version,
+                                           offset, PAGE_SIZE)
+        self._start(self._search_worker,
                     done=self._on_search_done, failed=self._on_search_failed)
 
+    def _is_stale_search(self) -> bool:
+        """검색 중에 새로 검색하면(Enter) 먼저 보낸 검색의 결과는 버림."""
+        return self.sender() is not self._search_worker
+
     def _on_search_failed(self, msg: str):
+        if self._is_stale_search():
+            return
         self.search_btn.setEnabled(True)
         self.more_btn.setEnabled(True)
         if not self.tree.topLevelItemCount():  # 새 검색이 실패하면 이어서 볼 결과가 없음
@@ -190,6 +200,8 @@ class AddModDialog(ThreadRunner, QDialog):
         self.status_label.setText(f"검색 실패: {msg.splitlines()[0] if msg else ''}")
 
     def _on_search_done(self, hits: list, total: int, offset: int):
+        if self._is_stale_search():
+            return
         self.search_btn.setEnabled(True)
         self.more_btn.setEnabled(True)
         self._offset = offset  # 성공했을 때만 넘어가야 실패 후 '더 보기'가 페이지를 건너뛰지 않음
@@ -211,7 +223,7 @@ class AddModDialog(ThreadRunner, QDialog):
         # 이름이 잘렸으면 LinkTree가 이 앞에 전체 이름을 붙여 보여 줌
         item.setToolTip(self.COL_NAME, f"작성자: {hit.get('author', '—')}\n"
                                        f"다운로드 수: {format_count(hit.get('downloads', 0))}")
-        item.setText(self.COL_INFO, hit.get("description", ""))
+        item.setText(self.COL_INFO, " ".join(hit.get("description", "").split()))  # 줄바꿈이 있어도 한 줄로
         item.setToolTip(self.COL_INFO, hit.get("description", ""))
         if pid in self._icons:
             item.setIcon(self.COL_NAME, self._icons[pid])
@@ -278,6 +290,12 @@ class AddModDialog(ThreadRunner, QDialog):
         """설치할 버전 표시 + 마우스를 올리면 받을 파일 이름."""
         file = primary_file(version)
         self._set_state(item, version["version_number"], "text", file["filename"] if file else "")
+
+    def _set_unavailable(self, item: QTreeWidgetItem, node: PlanNode):
+        if node.prerelease_only:
+            self._set_state(item, "정식 버전 없음", "warn", prerelease_only_tip(self.game_version))
+        else:
+            self._set_state(item, f"{self.game_version}용 버전 없음", "warn")
 
     # ================================================================ 아이콘
     def _load_icons(self, urls: dict[str, str | None]):
@@ -365,7 +383,7 @@ class AddModDialog(ThreadRunner, QDialog):
         if node.version is None:
             item.setCheckState(self.COL_NAME, Qt.Unchecked)
             item.setFlags(Qt.ItemIsEnabled)
-            self._set_state(item, f"{self.game_version}용 버전 없음", "warn")
+            self._set_unavailable(item, node)
         else:
             self._set_version(item, node.version)
             self._add_children(item, node)
@@ -391,7 +409,7 @@ class AddModDialog(ThreadRunner, QDialog):
                 self._set_state(it, "설치됨", "muted")
             elif child.version is None:
                 it.setFlags(Qt.ItemIsEnabled)
-                self._set_state(it, f"{self.game_version}용 버전 없음", "warn")
+                self._set_unavailable(it, child)
             else:
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 it.setCheckState(self.COL_NAME, Qt.Checked if child.kind == "required" else Qt.Unchecked)

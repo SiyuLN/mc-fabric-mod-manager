@@ -18,6 +18,7 @@ class PlanNode:
     kind: str                     # "root" | "required" | "optional" | "incompatible"
     version: dict | None = None   # 설치할 버전 (None = 호환 버전 없음 / 이미 설치됨)
     installed: bool = False
+    prerelease_only: bool = False  # 정식 버전은 없고 Alpha / Beta만 있음
     children: list["PlanNode"] = field(default_factory=list)
 
     @property
@@ -49,6 +50,7 @@ class Resolver:
         self.installed = installed_project_ids
         self._projects: dict[str, dict] = {}
         self._versions: dict[str, dict | None] = {}
+        self._prerelease_only: set[str] = set()
 
     def resolve(self, project_id: str) -> PlanNode:
         project = self._get_projects([project_id]).get(project_id)
@@ -64,6 +66,7 @@ class Resolver:
             self._load_versions({n.project_id for n, _ in level})
             for node, _ in level:
                 node.version = self._versions[node.project_id]
+                node.prerelease_only = node.project_id in self._prerelease_only
             level = [(n, up) for n, up in level if n.version]
             if depth < MAX_DEPTH:
                 level = self._add_children(level)
@@ -104,6 +107,8 @@ class Resolver:
             results = pool.map(lambda i: api.get_project_versions(i, [self.loader], [self.game_version]), missing)
             for pid, versions in zip(missing, results):
                 self._versions[pid] = pick_version(versions, self.include_prerelease)
+                if versions and not self._versions[pid]:
+                    self._prerelease_only.add(pid)
 
     def _get_projects(self, ids: list[str]) -> dict[str, dict]:
         missing = [i for i in ids if i not in self._projects]

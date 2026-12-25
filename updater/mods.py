@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import shutil
 import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -61,6 +60,7 @@ class LocalMod:
     project: dict | None = None
     dependencies: list[Dependency] = field(default_factory=list)  # 설치된 버전의 의존 모드
     lower_game: bool = False      # 선택한 게임 버전이 설치된 파일이 지원하는 버전보다 낮은지
+    prerelease_only: bool = False  # 선택한 게임 버전용으로 Alpha / Beta만 있음 (정식 버전만 볼 때)
     mod_id: str | None = None     # .jar 안 fabric.mod.json의 id
     copies: list[LocalMod] = field(default_factory=list, repr=False, compare=False)  # 같은 모드의 다른 파일들
 
@@ -113,7 +113,11 @@ def scan_folder(folder: Path, progress: ScanProgress | None = None) -> list[Loca
     for i, path in enumerate(jars):
         if progress:
             progress(i, len(jars), path.name)
-        mods.append(LocalMod(path=path, sha1=sha1_of(path), mod_id=read_mod_id(path)))
+        try:
+            mods.append(LocalMod(path=path, sha1=sha1_of(path), mod_id=read_mod_id(path)))
+        except OSError as e:
+            raise ModrinthError(f"파일을 읽지 못했습니다: {path.name}\n"
+                                "다른 프로그램이 사용 중인지 확인하고 다시 시도하세요.") from e
     _mark_copies(mods)
     return mods
 
@@ -148,6 +152,7 @@ def check_updates(mods: list[LocalMod], loader: str, game_version: str,
                   include_prerelease: bool = False) -> None:
     if known := [m for m in mods if m.current]:
         _apply_latest(mods, _find_latest(known, loader, game_version, include_prerelease), loader, game_version)
+        _find_prerelease_only(mods, loader, game_version, include_prerelease)
 
 
 def identify_and_check(mods: list[LocalMod], loader: str, game_version: str,
@@ -157,6 +162,7 @@ def identify_and_check(mods: list[LocalMod], loader: str, game_version: str,
         latest = pool.submit(_find_latest, mods, loader, game_version, include_prerelease)
         identify(mods)
         _apply_latest(mods, latest.result(), loader, game_version)
+    _find_prerelease_only(mods, loader, game_version, include_prerelease)
 
 
 def _find_latest(mods: list[LocalMod], loader: str, game_version: str, include_prerelease: bool) -> dict[str, dict]:
@@ -167,8 +173,9 @@ def _find_latest(mods: list[LocalMod], loader: str, game_version: str, include_p
 def _apply_latest(mods: list[LocalMod], latest: dict[str, dict], loader: str, game_version: str) -> None:
     for m in mods:
         m.latest = latest.get(m.sha1) if m.current else None
-        if m.latest and _is_downgrade(m.current, m.latest, loader, game_version):
-            m.latest = m.current
+        if m.current and _runs_on(m.current, loader, game_version) and (
+                m.latest is None or _is_older(m.latest, m.current)):
+            m.latest = m.current  # 맞는 Beta가 설치되어 있는데 정식 버전이 없거나 더 오래됨: 그대로 두면 됨
         m.lower_game = bool(m.current) and _is_lower_game(m.current, game_version)
 
 
@@ -186,12 +193,21 @@ def _is_lower_game(current: dict, game_version: str) -> bool:
     return any(key > target for v in supported if (key := _release_key(v)))
 
 
-def _is_downgrade(current: dict, candidate: dict, loader: str, game_version: str) -> bool:
-    """Release만 볼 때 설치된 Beta보다 오래된 Release를 '업데이트'로 권하지 않기 위한 판정.
-    현재 버전이 이미 선택한 로더/게임 버전을 지원할 때만 해당합니다."""
-    return (loader in current.get("loaders", [])
-            and game_version in current.get("game_versions", [])
-            and candidate.get("date_published", "") < current.get("date_published", ""))
+def _runs_on(version: dict, loader: str, game_version: str) -> bool:
+    return loader in version.get("loaders", []) and game_version in version.get("game_versions", [])
+
+
+def _is_older(version: dict, than: dict) -> bool:
+    return version.get("date_published", "") < than.get("date_published", "")
+
+
+def _find_prerelease_only(mods: list[LocalMod], loader: str, game_version: str, include_prerelease: bool) -> None:
+    """정식 버전이 없는 모드 중 Alpha / Beta는 있는 것을 표시 (해당 모드가 있을 때만 한 번 더 조회)."""
+    missing = [m for m in mods if m.current and not m.latest]
+    if missing and not include_prerelease:
+        found = _find_latest(missing, loader, game_version, True)
+        for m in missing:
+            m.prerelease_only = m.sha1 in found
 
 
 def fetch_projects(mods: list[LocalMod]) -> dict[str, dict]:
@@ -304,5 +320,10 @@ def _move_to_backup(path: Path, backup_dir: Path) -> Path:
     while dest.exists():
         dest = backup_dir / f"{path.stem} ({n}){path.suffix}"
         n += 1
-    shutil.move(str(path), str(dest))
+    try:
+        path.rename(dest)  # 같은 드라이브 안이라 이름만 바뀜. 사용 중인 파일이면 복사본을 남기지 않고 실패
+    except OSError:
+        if not any(backup_dir.iterdir()):  # 아무것도 옮기지 못했으면 빈 백업 폴더를 남기지 않음
+            backup_dir.rmdir()
+        raise
     return dest

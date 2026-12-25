@@ -80,6 +80,10 @@ class ExportDialog(QDialog):
         grid.setColumnStretch(2, 1)
         lay.addLayout(grid)
 
+        if copies := [m for m in mods if m.copies]:
+            lay.addWidget(_warn_box("⚠ 같은 모드가 여러 개 있어 받는 사람에게도 중복으로 설치됩니다.\n"
+                                    "하나만 남기고 삭제한 뒤 내보내는 것이 좋습니다.\n"
+                                    + bullet_list([m.path.name for m in copies], LIST_LIMIT)))
         self.include_check = QCheckBox("이 모드들의 .jar 파일도 함께 넣기")
         self.include_check.toggled.connect(self._refresh)
         if unregistered:

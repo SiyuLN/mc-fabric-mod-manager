@@ -68,6 +68,11 @@ class BatchProgressBar(QProgressBar):
             self.setValue(self._index * 100 + received * 100 // total)
 
 
+def prerelease_only_tip(game_version: str) -> str:
+    return (f"{game_version}용으로는 Alpha / Beta 버전만 있습니다.\n"
+            "메인 창에서 ‘Alpha / Beta 포함’을 체크하고 ‘업데이트 확인’을 누르면 설치할 수 있습니다.")
+
+
 def bullet_list(lines: list[str], limit: int = LIST_LIMIT) -> str:
     """• 항목 목록. 너무 길면 '… 외 n개'로 줄임."""
     out = [f"• {line}" for line in lines[:limit]]

@@ -13,7 +13,7 @@ from .dependencies import DependencyIndex
 from .links import LinkMixin
 from .modrinth_api import project_page_url
 from .mods import LocalMod, Status, primary_file
-from .ui_common import ICON_SIZE, rounded_icon
+from .ui_common import ICON_SIZE, prerelease_only_tip, rounded_icon
 
 STATUS_LABEL = {
     Status.OUTDATED: "↑  업데이트 가능",
@@ -112,7 +112,7 @@ class ModTable(LinkMixin, QTableWidget):
 
     selection_changed = Signal()       # 업데이트 체크 상태가 바뀜
     rows_selected = Signal(int)        # 선택(하이라이트)된 행 수
-    delete_requested = Signal()        # Delete 키 / 우클릭 → 삭제
+    delete_requested = Signal()        # 우클릭 → 삭제
     install_deps_requested = Signal()  # 우클릭 → 선택한 모드의 미설치 의존 모드 설치
     highlight_changed = Signal(bool)   # 관련 모드 색 표시 중인지
 
@@ -175,8 +175,9 @@ class ModTable(LinkMixin, QTableWidget):
         painter.drawText(self.viewport().rect(), Qt.AlignCenter, text)
         painter.end()
 
-    def set_mods(self, mods: list[LocalMod], index: DependencyIndex) -> None:
+    def set_mods(self, mods: list[LocalMod], index: DependencyIndex, game_version: str = "") -> None:
         self._mods = mods
+        self._game_version = game_version
         self._index = index
         self._rows_by_project.clear()
         ordered = sorted(mods, key=lambda m: (STATUS_ORDER[m.status], m.title.lower(), m.path.name.lower()))
@@ -230,6 +231,9 @@ class ModTable(LinkMixin, QTableWidget):
             status.setToolTip(CHANGE_TIP)
         elif mod.status is Status.DUPLICATE:
             status.setToolTip(duplicate_tooltip(mod))
+        elif mod.status is Status.INCOMPATIBLE and mod.prerelease_only:
+            status.setText("정식 버전 없음")
+            status.setToolTip(prerelease_only_tip(self._game_version))
         self.setItem(row, self.COL_STATUS, status)
 
     def _deps_item(self, mod: LocalMod) -> QTableWidgetItem:
@@ -420,12 +424,6 @@ class ModTable(LinkMixin, QTableWidget):
             self.mousePressEvent(event)
             return
         super().mouseDoubleClickEvent(event)
-
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Delete and self.selectedIndexes():
-            self.delete_requested.emit()
-            return
-        super().keyPressEvent(event)
 
     def _show_menu(self, pos) -> None:
         if not self.selectedIndexes():

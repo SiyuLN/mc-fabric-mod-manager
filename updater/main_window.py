@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
@@ -72,6 +72,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.table.selection_changed.connect(self._update_action_button)
         self.table.rows_selected.connect(self._update_delete_button)
         self.table.delete_requested.connect(self._delete_selected)
+        # 표는 키보드 포커스를 받지 않으므로 창 전체의 단축키로 (선택한 모드가 없으면 아무 일도 없음)
+        QShortcut(QKeySequence(Qt.Key_Delete), self, activated=self._delete_selected)
         self.table.install_deps_requested.connect(lambda: self._open_deps_dialog(self.table.selected_mods()))
         # 표와 그 아래 정보 줄(개수 · 색 설명)은 한 덩어리로 가깝게
         table_box = QVBoxLayout()
@@ -377,7 +379,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         if game_version:
             self.settings.game_version = game_version
         self.table.set_placeholder("이 폴더에 .jar 파일이 없습니다." if not mods else EMPTY_HINT)
-        self.table.set_mods(mods, self.dep_index)
+        self.table.set_mods(mods, self.dep_index, game_version)
         self._update_summary()
         self._set_busy(False)
         if not self.releases:  # 시작할 때 버전 목록을 못 받았으면(인터넷 끊김 등) 다시 받기

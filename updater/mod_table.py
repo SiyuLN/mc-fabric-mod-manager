@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from html import escape
+from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QPainter
@@ -14,7 +15,6 @@ from .links import LinkMixin
 from .modrinth_api import project_page_url
 from .mods import LocalMod, Status, primary_file
 from .ui_common import ICON_SIZE, prerelease_only_tip, rounded_icon
-from .versions import describe
 
 STATUS_LABEL = {
     Status.OUTDATED: "↑  업데이트 가능",
@@ -41,13 +41,10 @@ def duplicate_tooltip(mod: LocalMod) -> str:
             "하나만 남기고 삭제하세요. 정리한 뒤에 업데이트할 수 있습니다.")
 
 
-def _issue_text(issue: VersionIssue) -> str:
-    wanted = describe(issue.conditions)
-    if not issue.breaks:
-        text = f"{wanted} 필요"
-    else:
-        text = f"{wanted} 버전과 함께 쓸 수 없음" if wanted else "함께 쓸 수 없음"
-    return f"{issue.other.title} — {text} (현재 {issue.other.info.version.partition('+')[0]})"
+def blocked_tooltip(issue: VersionIssue) -> str:
+    return ("업데이트하면 다른 모드와 버전이 맞지 않게 되어 체크하지 않았습니다.\n"
+            f"• {issue.mod.title}  →  {issue.text}\n\n"
+            "그래도 업데이트하려면 직접 체크하세요.")
 
 
 def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | None = None) -> str:
@@ -62,7 +59,7 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
 
     if issues := index.version_issues(mod):
         lines.append("버전이 맞지 않는 모드 (게임이 실행되지 않을 수 있음)")
-        lines += [entry(_issue_text(i), DEPS_WARN) for i in issues]
+        lines += [entry(i.text, DEPS_WARN) for i in issues]
     if needs := index.needs(mod):
         lines.append("이 모드에 필요한 모드")
         for d in needs:
@@ -136,6 +133,7 @@ class ModTable(LinkMixin, QTableWidget):
         super().__init__(0, len(self.HEADERS), parent)
         self._mods: list[LocalMod] = []
         self._index: DependencyIndex | None = None
+        self._blocked: dict[Path, VersionIssue] = {}   # 업데이트하면 충돌하는 모드와 그 이유
         self._icons: dict[str, QIcon] = {}             # project_id -> 아이콘 (스캔 간 유지)
         self._rows_by_project: dict[str, list[int]] = {}
         self._colors: dict | None = None
@@ -193,6 +191,7 @@ class ModTable(LinkMixin, QTableWidget):
 
     def set_mods(self, mods: list[LocalMod], index: DependencyIndex, game_version: str = "") -> None:
         self._mods = mods
+        self._blocked = index.blocked_updates()
         self._game_version = game_version
         self._index = index
         self._rows_by_project.clear()
@@ -215,10 +214,11 @@ class ModTable(LinkMixin, QTableWidget):
 
         check = QTableWidgetItem()
         check.setData(Qt.UserRole, mod)
-        # 바꿀 버전이 없으면 비활성화된 체크박스로 표시. 버전 변경은 직접 골라야 함
+        # 바꿀 버전이 없으면 비활성화된 체크박스로 표시. 버전 변경과 충돌하는 업데이트는 직접 골라야 함
+        blocked = self._blocked.get(mod.path)
         replaceable = outdated or mod.status is Status.CHANGE
         check.setFlags(Qt.ItemIsUserCheckable | (Qt.ItemIsEnabled if replaceable else Qt.NoItemFlags))
-        check.setCheckState(Qt.Checked if outdated else Qt.Unchecked)
+        check.setCheckState(Qt.Checked if outdated and not blocked else Qt.Unchecked)
         self.setItem(row, self.COL_CHECK, check)
 
         name = QTableWidgetItem(mod.title)
@@ -243,7 +243,10 @@ class ModTable(LinkMixin, QTableWidget):
 
         self.setItem(row, self.COL_DEPS, self._deps_item(mod))
         status = QTableWidgetItem(STATUS_LABEL[mod.status])
-        if mod.status is Status.CHANGE:
+        if blocked:
+            status.setText("↑  충돌 예상")
+            status.setToolTip(blocked_tooltip(blocked))
+        elif mod.status is Status.CHANGE:
             status.setToolTip(CHANGE_TIP)
         elif mod.status is Status.DUPLICATE:
             status.setToolTip(duplicate_tooltip(mod))
@@ -326,7 +329,8 @@ class ModTable(LinkMixin, QTableWidget):
             status = mod.status
             if status is Status.OUTDATED:
                 self.item(r, self.COL_LATEST).setForeground(QColor(self._colors["strong"]))
-            self.item(r, self.COL_STATUS).setForeground(QColor(self._colors["status"][status]))
+            color = self._colors["notice"] if mod.path in self._blocked else self._colors["status"][status]
+            self.item(r, self.COL_STATUS).setForeground(QColor(color))
             deps = self.item(r, self.COL_DEPS)
             deps.setForeground(QColor(self._colors[deps.data(Qt.UserRole)]))
             deps.setToolTip(dependency_tooltip(mod, self._index, self._colors))

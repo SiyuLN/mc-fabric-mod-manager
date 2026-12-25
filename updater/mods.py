@@ -11,7 +11,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import BinaryIO, Callable, Iterator
 
 from . import modrinth_api as api
 from .modrinth_api import ByteProgress, ModrinthError
@@ -77,6 +77,8 @@ class LocalMod:
     prerelease_only: bool = False  # 선택한 게임 버전용으로 Alpha / Beta만 있음 (정식 버전만 볼 때)
     info: ModInfo | None = None   # .jar 안 fabric.mod.json의 정보
     copies: list[LocalMod] = field(default_factory=list, repr=False, compare=False)  # 같은 모드의 다른 파일들
+    latest_info: ModInfo | None = None  # latest 파일의 fabric.mod.json (업데이트하면 충돌하는지 미리 확인용)
+    needs_fabric_api: bool = False      # Fabric API가 꼭 필요한지
 
     @property
     def mod_id(self) -> str | None:
@@ -140,10 +142,10 @@ def scan_folder(folder: Path, progress: ScanProgress | None = None) -> list[Loca
     return mods
 
 
-def read_mod_info(path: Path) -> ModInfo | None:
+def read_mod_info(jar: Path | BinaryIO) -> ModInfo | None:
     """fabric.mod.json의 정보. 읽을 수 없으면 None."""
     try:
-        with zipfile.ZipFile(path) as z:
+        with zipfile.ZipFile(jar) as z:
             # 설명에 줄바꿈이 그대로 들어간 파일도 있어 strict=False
             data = json.loads(z.read("fabric.mod.json").decode("utf-8-sig"), strict=False)
         if not isinstance(data["id"], str):
@@ -241,6 +243,27 @@ def _find_prerelease_only(mods: list[LocalMod], loader: str, game_version: str, 
         found = _find_latest(missing, loader, game_version, True)
         for m in missing:
             m.prerelease_only = m.sha1 in found
+
+
+_remote_info: dict[str, ModInfo | None] = {}  # 파일 sha1 -> 정보 (다시 확인할 때 또 받지 않도록)
+
+
+def fetch_latest_info(mods: list[LocalMod]) -> None:
+    """바꿀 버전이 있는 모드의 새 파일에서 버전 조건만 읽습니다. 못 읽으면 None(알 수 없음)으로 둡니다."""
+    def read(file: dict) -> ModInfo | None:
+        sha1 = file["hashes"]["sha1"]
+        if sha1 not in _remote_info:
+            try:
+                _remote_info[sha1] = read_mod_info(api.RemoteFile(file["url"], file["size"]))
+            except ModrinthError:  # 인터넷 문제일 수 있으므로 기억하지 않고 다음에 다시 시도
+                return None
+        return _remote_info[sha1]
+
+    targets = [(m, file) for m in mods if m.status in (Status.OUTDATED, Status.CHANGE)
+               and (file := primary_file(m.latest))]
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for (m, _), info in zip(targets, pool.map(lambda t: read(t[1]), targets)):
+            m.latest_info = info
 
 
 def fetch_projects(mods: list[LocalMod]) -> dict[str, dict]:

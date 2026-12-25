@@ -7,6 +7,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import http.client
+import io
 import json
 import ssl
 import time
@@ -205,6 +206,59 @@ def fetch_bytes(url: str, timeout: float = 15) -> bytes:
             return resp.read()
     except (OSError, http.client.HTTPException) as e:
         raise ModrinthError(str(e)) from e
+
+
+class RemoteFile(io.RawIOBase):
+    """서버에 있는 파일을 필요한 부분만 받아 읽습니다. (.jar 안의 작은 파일 하나를 볼 때 전체를 받지 않으려고)"""
+    TAIL = 64 * 1024   # zip의 파일 목록은 맨 끝에 있으므로 처음에 끝부분을 받음
+    BLOCK = 16 * 1024
+
+    def __init__(self, url: str, size: int):
+        super().__init__()
+        self._url, self._size, self._pos = url, size, 0
+        self._parts: list[tuple[int, bytes]] = []  # (시작 위치, 내용)
+        self._fetch(max(0, size - self.TAIL), size)
+
+    def _fetch(self, start: int, end: int) -> bytes:
+        req = urllib.request.Request(self._url, headers={"Range": f"bytes={start}-{end - 1}"})
+        try:
+            with _open(req, timeout=8, retries=0) as resp:
+                if resp.status != 206:  # 일부만 받기를 지원하지 않으면 전체를 받지 않고 그만둠
+                    raise ModrinthError("파일의 일부만 받을 수 없습니다.")
+                data = resp.read()
+        except (OSError, http.client.HTTPException) as e:
+            raise ModrinthError(str(e)) from e
+        if len(data) != end - start:
+            raise ModrinthError("파일의 일부를 받지 못했습니다.")
+        self._parts.append((start, data))
+        return data
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        self._pos = max(0, offset + {io.SEEK_SET: 0, io.SEEK_CUR: self._pos, io.SEEK_END: self._size}[whence])
+        return self._pos
+
+    def readinto(self, buffer) -> int:
+        want = min(len(buffer), self._size - self._pos)
+        if want <= 0:
+            return 0
+        for start, data in self._parts:
+            if start <= self._pos < start + len(data):
+                break
+        else:
+            start, data = self._pos, self._fetch(self._pos, min(self._size, self._pos + max(want, self.BLOCK)))
+        chunk = data[self._pos - start:][:want]
+        buffer[:len(chunk)] = chunk
+        self._pos += len(chunk)
+        return len(chunk)
 
 
 def download_file(url: str, dest: Path, hashes: dict[str, str],

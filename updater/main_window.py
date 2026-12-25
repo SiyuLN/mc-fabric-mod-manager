@@ -413,7 +413,8 @@ class MainWindow(ThreadRunner, QMainWindow):
         if game_version:
             conflicts = sum(self.dep_index.has_conflict(m) for m in mods)
             self.status_label.setText(f"업데이트 확인 완료 · {datetime.now():%H:%M:%S}"
-                                      + (f" · 충돌하는 모드 {conflicts}개" if conflicts else ""))
+                                      + (f" · 충돌하는 모드 {conflicts}개" if conflicts else "")
+                                      + (" · Fabric API가 없습니다" if self.dep_index.lacks_fabric_api else ""))
         else:
             self.status_label.setText("게임 버전을 알아내지 못했습니다. 게임 버전을 직접 선택하고 다시 확인하세요.")
 
@@ -435,7 +436,9 @@ class MainWindow(ThreadRunner, QMainWindow):
                     file_progress=self.progress.set_bytes, done=self._on_update_done)
 
     def _confirm_update(self, mods: list[LocalMod]) -> bool:
-        return UpdateDialog(self, mods, self.table.icons, self.backup_check.isChecked()).exec() == QDialog.Accepted
+        issues = self.dep_index.new_issues({m.path for m in mods})
+        dialog = UpdateDialog(self, mods, self.table.icons, self.backup_check.isChecked(), issues)
+        return dialog.exec() == QDialog.Accepted
 
     def _on_update_progress(self, i: int, n: int, title: str):
         self.progress.set_item(i)
@@ -466,7 +469,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         if self._busy or not self._checked_gv:
             return
         dialog = AddModDialog(self, self.folder, self._checked_gv, self._scan_prerelease,
-                              set(self.dep_index.installed), theme.THEMES[self.theme_name], preset)
+                              self.dep_index.installed_ids, theme.THEMES[self.theme_name], preset)
         dialog.exec()
         if dialog.installed_count:
             self._scan()  # 목록에 반영

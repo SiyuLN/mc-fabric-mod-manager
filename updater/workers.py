@@ -77,7 +77,10 @@ class ScanWorker(QThread):
                 self.progress.emit(0, 0, "의존 관계 확인 중…")
                 resolve_dependencies(mods)
                 self.progress.emit(0, 0, "모드 정보 불러오는 중…")
-                projects = mod_ops.fetch_projects(mods)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    latest_info = pool.submit(mod_ops.fetch_latest_info, mods)
+                    projects = mod_ops.fetch_projects(mods)
+                    latest_info.result()
             self.done.emit(mods, gv or "", projects)
         except Exception as e:
             self.failed.emit(str(e))

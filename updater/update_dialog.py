@@ -1,17 +1,21 @@
 """업데이트 확인 창: 모드 / 현재 버전 / 새 버전 표 + 취소·업데이트 버튼."""
 from __future__ import annotations
 
+from typing import Collection
+
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from .dependencies import VersionIssue
 from .links import NameTipMixin
 from .mods import LocalMod, Status, primary_file
-from .ui_common import ICON_SIZE
+from .ui_common import ICON_SIZE, bullet_list
 
 MAX_ROWS = 10  # 이보다 많으면 스크롤
+ISSUE_LIMIT = 6
 
 
 class _UpdateTable(NameTipMixin, QTreeWidget):
@@ -19,7 +23,8 @@ class _UpdateTable(NameTipMixin, QTreeWidget):
 
 
 class UpdateDialog(QDialog):
-    def __init__(self, parent, mods: list[LocalMod], icons: dict[str, QIcon], backup: bool):
+    def __init__(self, parent, mods: list[LocalMod], icons: dict[str, QIcon], backup: bool,
+                 issues: Collection[VersionIssue] = ()):
         super().__init__(parent)
         self.setWindowTitle("업데이트")
         self.setMinimumWidth(620)
@@ -56,12 +61,18 @@ class UpdateDialog(QDialog):
                              + 2 * table.frameWidth() + 2)
         lay.addWidget(table)
 
+        warnings = []
         if lower:
+            warnings.append(f"⚠ {lower}개 모드는 지금보다 낮은 게임 버전용으로 바뀝니다.\n"
+                            "‘게임 버전’을 맞게 선택했는지 확인하세요.")
+        if issues:
+            warnings.append("⚠ 이대로 바꾸면 버전이 맞지 않는 모드가 생겨 게임이 실행되지 않을 수 있습니다.\n"
+                            + bullet_list([f"{i.mod.title}  →  {i.text}" for i in issues], ISSUE_LIMIT))
+        for text in warnings:
             box = QFrame(objectName="warnBox")
             box_lay = QVBoxLayout(box)
             box_lay.setContentsMargins(12, 10, 12, 10)
-            box_lay.addWidget(QLabel(f"⚠ {lower}개 모드는 지금보다 낮은 게임 버전용으로 바뀝니다.\n"
-                                     "‘게임 버전’을 맞게 선택했는지 확인하세요.", objectName="warn"))
+            box_lay.addWidget(QLabel(text, objectName="warn"))
             lay.addWidget(box)
 
         lay.addSpacing(2)

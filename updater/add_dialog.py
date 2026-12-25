@@ -4,6 +4,7 @@ preset을 주면 검색 대신 미설치 의존 모드 목록으로 시작합니
 """
 from __future__ import annotations
 
+import textwrap
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -33,6 +34,7 @@ ROLE_SAVED = Qt.UserRole + 2  # 비활성 동안 빈 체크박스로 보여 줄 
 KIND_TEXT = {"required": "필수 의존 모드", "optional": "선택 의존 모드",
              "incompatible": "함께 쓸 수 없는 모드"}
 PAGE_SIZE = 20
+TIP_WIDTH = 80  # 설명 툴팁 한 줄의 글자 수
 ISSUE_LIMIT = 4  # 창 안의 경고에 나열할 최대 개수
 CHILD_ICON_SIZE = 20  # 하위 의존 모드 아이콘 (직접 고른 모드와 구분되게 조금 작게)
 IDLE_TEXT = "—"  # 체크하지 않아 아직 설치할 버전을 확인하지 않은 항목 (메인 테이블의 "값 없음"과 같은 기호)
@@ -236,8 +238,9 @@ class AddModDialog(ThreadRunner, QDialog):
         # 이름이 잘렸으면 LinkTree가 이 앞에 전체 이름을 붙여 보여 줌
         item.setToolTip(self.COL_NAME, f"작성자: {hit.get('author', '—')}\n"
                                        f"다운로드 수: {format_count(hit.get('downloads', 0))}")
-        item.setText(self.COL_INFO, " ".join(hit.get("description", "").split()))  # 줄바꿈이 있어도 한 줄로
-        item.setToolTip(self.COL_INFO, hit.get("description", ""))
+        description = " ".join(hit.get("description", "").split())  # 줄바꿈이 있어도 한 줄로
+        item.setText(self.COL_INFO, description)
+        item.setToolTip(self.COL_INFO, textwrap.fill(description, TIP_WIDTH))  # 툴팁은 저절로 줄이 바뀌지 않음
         if pid in self._icons:
             item.setIcon(self.COL_NAME, self._icons[pid])
         if pid in self.installed:

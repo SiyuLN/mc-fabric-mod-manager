@@ -25,6 +25,9 @@ TIMEOUT = 30
 HASH_BATCH = 500     # 해시 조회 1회당 최대 개수
 PROJECT_BATCH = 100  # /projects?ids= 1회당 최대 개수 (URL 길이 제한)
 
+# 연결 도중 끊겼을 때의 오류: 잠시 뒤 다시 시도하면 대부분 됨
+DROPPED = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ConnectionResetError, ConnectionAbortedError)
+
 ByteProgress = Callable[[int, int], None]  # (받은 바이트, 전체 바이트)
 
 
@@ -78,8 +81,12 @@ def _open(req: urllib.request.Request, timeout: float = TIMEOUT, retries: int = 
             if e.code >= 500:
                 raise ModrinthError(f"서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도하세요. (HTTP {e.code})") from e
             raise ModrinthError(f"HTTP {e.code} {e.reason}: {req.full_url}") from e
-        except urllib.error.URLError as e:
-            raise ModrinthError(f"서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.\n({e.reason})") from e
+        except (urllib.error.URLError, ConnectionError) as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, DROPPED) and attempt < retries:  # 연결이 잠깐 끊김 (인터넷이 없는 것과는 다름)
+                time.sleep(1 + attempt)
+                continue
+            raise ModrinthError(f"서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.\n({reason})") from e
         except TimeoutError as e:
             raise ModrinthError("서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.") from e
 

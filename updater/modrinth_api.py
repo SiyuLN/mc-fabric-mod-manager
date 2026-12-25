@@ -18,9 +18,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterator
 
+from .config import APP_VERSION
+
 API_BASE = "https://api.modrinth.com/v2"
-# Modrinth는 식별 가능한 User-Agent를 요구합니다.
-USER_AGENT = "minecraft-mod-updater/1.0 (PySide6 desktop app)"
+# Modrinth는 식별 가능한 User-Agent를 요구합니다. (권장 형식: GitHub 이름/프로젝트 이름/버전)
+USER_AGENT = f"SiyuLN/mc-fabric-mod-manager/{APP_VERSION}"
 TIMEOUT = 30
 HASH_BATCH = 500     # 해시 조회 1회당 최대 개수
 PROJECT_BATCH = 100  # /projects?ids= 1회당 최대 개수 (URL 길이 제한)

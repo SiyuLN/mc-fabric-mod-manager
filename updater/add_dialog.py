@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from .config import LOADER
 from .dependencies import DependencyIndex, MissingDependency
+from .environment import Environment, project_environment, version_environment
 from .links import LinkTree
 from .modrinth_api import primary_file
 from .mods import LocalMod
@@ -48,7 +49,7 @@ def format_count(n: int) -> str:
 
 
 class AddModDialog(ThreadRunner, QDialog):
-    COL_NAME, COL_INFO, COL_STATE = range(3)
+    COL_NAME, COL_INFO, COL_ENV, COL_STATE = range(4)
 
     def __init__(self, parent, mods_folder: Path, game_version: str, include_prerelease: bool,
                  installed_project_ids: set[str], colors: dict,
@@ -57,7 +58,7 @@ class AddModDialog(ThreadRunner, QDialog):
         self.preset = preset
         self.index = index or DependencyIndex([], {})  # 설치된 모드들 (충돌 확인용)
         self.setWindowTitle("의존 모드 설치" if preset is not None else "모드 추가")
-        self.resize(860, 640)
+        self.resize(920, 640)
         self.folder = mods_folder
         self.game_version = game_version
         self.include_prerelease = include_prerelease
@@ -114,7 +115,7 @@ class AddModDialog(ThreadRunner, QDialog):
 
     def _build_tree(self, info_header: str) -> LinkTree:
         t = LinkTree()
-        t.setHeaderLabels(["모드", info_header, "상태 / 설치할 버전"])
+        t.setHeaderLabels(["모드", info_header, "환경", "상태 / 설치할 버전"])
         t.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         t.child_icon_size = CHILD_ICON_SIZE
         t.setUniformRowHeights(False)
@@ -124,8 +125,10 @@ class AddModDialog(ThreadRunner, QDialog):
         h.setStretchLastSection(False)
         h.setSectionResizeMode(self.COL_NAME, QHeaderView.Interactive)
         h.setSectionResizeMode(self.COL_INFO, QHeaderView.Stretch)
+        h.setSectionResizeMode(self.COL_ENV, QHeaderView.Interactive)
         h.setSectionResizeMode(self.COL_STATE, QHeaderView.Interactive)
         t.setColumnWidth(self.COL_NAME, 300)
+        t.setColumnWidth(self.COL_ENV, 95)
         t.setColumnWidth(self.COL_STATE, 180)
         t.itemChanged.connect(self._on_item_changed)
         t.link_clicked.connect(self._open_page)
@@ -173,6 +176,11 @@ class AddModDialog(ThreadRunner, QDialog):
         item.setToolTip(self.COL_STATE, tooltip)
         if color_key:
             item.setForeground(self.COL_STATE, QColor(self.colors[color_key]))
+
+    def _set_env(self, item: QTreeWidgetItem, env: Environment):
+        item.setText(self.COL_ENV, env.label)
+        item.setToolTip(self.COL_ENV, env.tip)
+        item.setForeground(self.COL_ENV, QColor(self.colors["muted"]))
 
     def _open_page(self, item: QTreeWidgetItem):
         """이름 클릭 → Modrinth 페이지. (주소에 slug 대신 project_id를 써도 열림)"""
@@ -236,6 +244,7 @@ class AddModDialog(ThreadRunner, QDialog):
         description = " ".join(hit.get("description", "").split())  # 줄바꿈이 있어도 한 줄로
         item.setText(self.COL_INFO, description)
         item.setToolTip(self.COL_INFO, textwrap.fill(description, TIP_WIDTH))  # 툴팁은 저절로 줄이 바뀌지 않음
+        self._set_env(item, project_environment(hit))
         if pid in self._icons:
             item.setIcon(self.COL_NAME, self._icons[pid])
         if pid in self.installed:
@@ -279,6 +288,7 @@ class AddModDialog(ThreadRunner, QDialog):
         item.setText(self.COL_INFO, users)
         item.setToolTip(self.COL_INFO, self._users_tooltip(dep))
         item.setForeground(self.COL_INFO, QColor(self.colors["warn" if dep.kind == "required" else "notice"]))
+        self._set_env(item, project_environment(dep.project))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
         item.setCheckState(self.COL_NAME, Qt.Checked if dep.kind == "required" else Qt.Unchecked)
         self._set_idle(item)
@@ -298,7 +308,8 @@ class AddModDialog(ThreadRunner, QDialog):
         self._set_state(item, IDLE_TEXT, "muted")
 
     def _set_version(self, item: QTreeWidgetItem, node: PlanNode):
-        """설치할 버전 표시 + 마우스를 올리면 받을 파일 이름."""
+        """설치할 버전과 그 버전의 환경 표시 + 마우스를 올리면 받을 파일 이름."""
+        self._set_env(item, version_environment(node.version, node.info))
         file = primary_file(node.version)
         tip = file["filename"] if file else ""
         if node.pinned:
@@ -419,6 +430,7 @@ class AddModDialog(ThreadRunner, QDialog):
             if child.project_id in self._child_icons:
                 it.setIcon(self.COL_NAME, self._child_icons[child.project_id])
             it.setText(self.COL_INFO, KIND_TEXT[child.kind])
+            self._set_env(it, project_environment(child.project))
             it.setForeground(self.COL_INFO, QColor(self.colors["warn" if child.kind == "incompatible" else "muted"]))
             if child.kind == "incompatible":
                 it.setFlags(Qt.ItemIsEnabled)

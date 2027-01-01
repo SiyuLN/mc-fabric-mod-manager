@@ -19,6 +19,7 @@ class ModInfo:
     provides: tuple[str, ...] = ()  # 이 모드가 대신할 수 있는 다른 id
     depends: dict[str, list[str]] = field(default_factory=dict)  # id -> 필요한 버전 조건 (하나만 만족하면 됨)
     breaks: dict[str, list[str]] = field(default_factory=dict)   # id -> 함께 쓸 수 없는 버전 조건
+    environment: str = "*"  # 불러올 곳: "client" | "server" | "*"(어디서나)
 
 
 def read_mod_info(jar: Path | BinaryIO) -> ModInfo | None:
@@ -32,7 +33,8 @@ def read_mod_info(jar: Path | BinaryIO) -> ModInfo | None:
         provides = data.get("provides")
         return ModInfo(data["id"], str(data.get("version", "")),
                        tuple(p for p in provides if isinstance(p, str)) if isinstance(provides, list) else (),
-                       _conditions(data.get("depends")), _conditions(data.get("breaks")))
+                       _conditions(data.get("depends")), _conditions(data.get("breaks")),
+                       str(data.get("environment", "*")))
     except (OSError, zipfile.BadZipFile, KeyError, ValueError, TypeError, RuntimeError, NotImplementedError):
         return None
 

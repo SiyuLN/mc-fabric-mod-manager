@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from .dependencies import DependencyIndex
+from .environment import version_environment
 from .links import LinkMixin
 from .modrinth_api import primary_file
 from .mods import LocalMod, Status
@@ -120,9 +121,9 @@ class _HighlightDelegate(QStyledItemDelegate):
 
 
 class ModTable(LinkMixin, QTableWidget):
-    COL_CHECK, COL_NAME, COL_CURRENT, COL_LATEST, COL_DEPS, COL_STATUS = range(6)
+    COL_CHECK, COL_NAME, COL_ENV, COL_CURRENT, COL_LATEST, COL_DEPS, COL_STATUS = range(7)
     NAME_COLUMN = COL_NAME
-    HEADERS = ["", "모드", "현재 버전", "최신 버전", "의존 관계", "상태"]
+    HEADERS = ["", "모드", "환경", "현재 버전", "최신 버전", "의존 관계", "상태"]
 
     selection_changed = Signal()       # 업데이트 체크 상태가 바뀜
     rows_selected = Signal(int)        # 선택(하이라이트)된 행 수
@@ -165,8 +166,8 @@ class ModTable(LinkMixin, QTableWidget):
         h.setSectionResizeMode(self.COL_CHECK, QHeaderView.Fixed)
         self.setColumnWidth(self.COL_CHECK, 40)
         h.setSectionResizeMode(self.COL_NAME, QHeaderView.Stretch)
-        for col, width in ((self.COL_CURRENT, 170), (self.COL_LATEST, 170),
-                           (self.COL_DEPS, 150), (self.COL_STATUS, 130)):
+        for col, width in ((self.COL_ENV, 100), (self.COL_CURRENT, 165), (self.COL_LATEST, 165),
+                           (self.COL_DEPS, 135), (self.COL_STATUS, 130)):
             h.setSectionResizeMode(col, QHeaderView.Interactive)
             self.setColumnWidth(col, width)
 
@@ -213,6 +214,10 @@ class ModTable(LinkMixin, QTableWidget):
             self._rows_by_project.setdefault(pid, []).append(row)
         self.setItem(row, self.COL_CHECK, self._check_item(mod))
         self.setItem(row, self.COL_NAME, self._name_item(mod))
+        env = version_environment(mod.current, mod.info)
+        env_item = QTableWidgetItem(env.label)
+        env_item.setToolTip(env.tip)
+        self.setItem(row, self.COL_ENV, env_item)
         current = QTableWidgetItem(mod.current_version or "—")
         current.setToolTip(mod.path.name)
         self.setItem(row, self.COL_CURRENT, current)
@@ -324,12 +329,13 @@ class ModTable(LinkMixin, QTableWidget):
         self._on_row_selection()
 
     def _recolor(self) -> None:
-        """항목에 직접 지정하는 색(상태, 최신 버전, 의존 관계)을 현재 테마에 맞춤."""
+        """항목에 직접 지정하는 색(환경, 상태, 최신 버전, 의존 관계)을 현재 테마에 맞춤."""
         if not self._colors:
             return
         for r in range(self.rowCount()):
             mod = self.mod_at(r)
             status = mod.status
+            self.item(r, self.COL_ENV).setForeground(QColor(self._colors["muted"]))
             if status is Status.OUTDATED:
                 self.item(r, self.COL_LATEST).setForeground(QColor(self._colors["strong"]))
             color = self._colors["notice"] if mod.path in self._blocked else self._colors["status"][status]

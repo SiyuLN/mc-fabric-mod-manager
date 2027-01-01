@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .add_dialog import AddModDialog
-from .config import APP_SUBTITLE, APP_TITLE, LOADER, new_backup_dir
+from .config import APP_SUBTITLE, APP_TITLE, APP_VERSION, LOADER, new_backup_dir
 from .delete_dialog import DeleteDialog
 from .dependencies import DependencyIndex
 from .installer import remove_mod
@@ -90,7 +90,8 @@ class MainWindow(ThreadRunner, QMainWindow):
     def _build_header(self) -> QHBoxLayout:
         titles = QVBoxLayout()
         titles.setSpacing(2)
-        titles.addWidget(QLabel(APP_TITLE, objectName="title"))
+        self.title_label = QLabel(objectName="title")
+        titles.addWidget(self.title_label)
         titles.addWidget(QLabel(APP_SUBTITLE, objectName="muted"))
         # 글자(라이트 모드/다크 모드)가 바뀌어도 크기가 흔들리지 않도록 최소 너비 고정
         self.theme_btn = QPushButton(objectName="small", toolTip="라이트 / 다크 테마 전환",
@@ -269,6 +270,8 @@ class MainWindow(ThreadRunner, QMainWindow):
     def _apply_theme(self, name: str):
         self.theme_name = theme.normalize(name)
         colors = theme.apply(QApplication.instance(), self.theme_name)
+        self.title_label.setText(
+            f"{APP_TITLE} <span style='font-size:10pt; font-weight:400; color:{colors['muted']}'>v{APP_VERSION}</span>")
         self.legend_label.setText(
             f"<span style='color:{colors['dep_mark']}'>■</span> 필요한 모드&nbsp;&nbsp;"
             f"<span style='color:{colors['user_mark']}'>■</span> 사용하는 모드")

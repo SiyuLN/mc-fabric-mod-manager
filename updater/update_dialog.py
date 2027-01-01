@@ -29,7 +29,8 @@ class UpdateDialog(QDialog):
 
         lay = dialog_layout(self)
         lower = sum(m.status is Status.CHANGE for m in mods)
-        action = "모드의 버전을 변경합니다." if lower == len(mods) else "모드를 업데이트합니다."
+        change_only = lower == len(mods)  # 모두 낮은 게임 버전용으로 바꾸는 것
+        action = "모드의 버전을 변경합니다." if change_only else "모드를 업데이트합니다."
         lay.addWidget(QLabel(f"{len(mods)}개 {action}", objectName="dialogTitle"))
 
         table = _UpdateTable(rootIsDecorated=False, focusPolicy=Qt.NoFocus,
@@ -72,5 +73,5 @@ class UpdateDialog(QDialog):
                                 if backup else "‘기존 파일 백업’이 꺼져 있어 이전 파일을 삭제합니다."),
                              objectName="muted"))
 
-        row, _ = dialog_buttons(self, "업데이트")
+        row, _ = dialog_buttons(self, "변경" if change_only else "업데이트")
         lay.addLayout(row)

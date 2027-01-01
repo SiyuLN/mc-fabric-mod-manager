@@ -170,9 +170,9 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.only_outdated = QCheckBox("업데이트 가능한 모드만 보기")
         self.only_outdated.toggled.connect(lambda on: self.table.set_outdated_only(on))
         self.summary_label = QLabel("", objectName="muted")
-        self.select_all_btn = QPushButton("전체 선택", objectName="small", enabled=False)
+        self.select_all_btn = QPushButton("전체 체크", objectName="small", enabled=False)
         self.select_all_btn.clicked.connect(lambda: self.table.set_all_checked(True))
-        self.select_none_btn = QPushButton("선택 해제", objectName="small", enabled=False)
+        self.select_none_btn = QPushButton("체크 해제", objectName="small", enabled=False)
         self.select_none_btn.clicked.connect(lambda: self.table.set_all_checked(False))
 
         tools = QHBoxLayout()
@@ -206,7 +206,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self.backup_check = QCheckBox(
             "기존 파일 백업", toolTip="모드를 업데이트, 교체, 삭제할 때 기존 파일을 지우지 않고\n"
                                       "모드 폴더 안의 ‘backup 날짜-시간’ 폴더로 옮깁니다.")
-        self.update_btn = QPushButton("선택 항목 업데이트", objectName="primary", enabled=False)
+        self.update_btn = QPushButton("체크한 모드 업데이트", objectName="primary", enabled=False)
         self.update_btn.clicked.connect(self._update_selected)
 
         # 다운로드 중인 모드 이름처럼 길이를 알 수 없는 글은 창을 넓히지 않고 잘리게 함
@@ -286,7 +286,7 @@ class MainWindow(ThreadRunner, QMainWindow):
                 f"{k} 999" for k in ("전체", "중복", "업데이트", "버전 변경", "최신", "호환 없음", "미등록"))),
             (self.delete_btn, "모드 삭제 (999)"),
             (self.deps_btn, "의존 모드 설치 (999)"),
-            (self.update_btn, "선택 항목 업데이트 (999)"),
+            (self.update_btn, "체크한 모드 업데이트 (999)"),
             (self.checked_version_label, f"확인한 버전: 88.88.88 (Alpha / Beta 포함){RECHECK_TEXT}"),
             (self.theme_btn, max("라이트 모드", "다크 모드", key=len)),
         ]
@@ -306,7 +306,7 @@ class MainWindow(ThreadRunner, QMainWindow):
 
     def _update_action_button(self):
         n = len(self.table.checked_mods())
-        self.update_btn.setText(f"선택 항목 업데이트 ({n})" if n else "선택 항목 업데이트")
+        self.update_btn.setText(f"체크한 모드 업데이트 ({n})" if n else "체크한 모드 업데이트")
         self.update_btn.setEnabled(n > 0 and not self._busy)
 
     def _update_checked_label(self, *_):

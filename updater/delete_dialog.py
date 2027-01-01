@@ -38,7 +38,7 @@ class DeleteDialog(QDialog):
         if self.candidates:
             lay.addSpacing(4)
             lay.addWidget(QLabel("함께 삭제할 수 있는 의존 모드", objectName="field"))
-            lay.addWidget(QLabel("위 모드를 삭제하면 사용하는 모드가 없어지는 의존 모드입니다.\n"
+            lay.addWidget(QLabel("위 모드를 삭제하면 더 이상 필요하지 않은 의존 모드입니다.\n"
                                  "직접 설치해서 쓰는 모드일 수도 있으니, 필요 없는 것만 체크하세요.",
                                  objectName="muted"))
             self.candidate_list = QListWidget(focusPolicy=Qt.NoFocus,

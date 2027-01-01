@@ -101,7 +101,7 @@ class ModPack:
     name: str
     game_version: str
     files: list[PackFile]
-    skipped: int = 0  # 모드가 아니어서 가져오지 않는 항목 수 (설정 파일, 리소스팩 등)
+    skipped: int = 0  # 가져오지 않는 항목 수 (설정 파일, 리소스팩, 서버 전용 모드 등)
 
 
 def _jar_name(path: str) -> str | None:

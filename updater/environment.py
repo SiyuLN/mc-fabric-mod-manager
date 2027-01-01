@@ -16,7 +16,7 @@ class Environment:
     tip: str
 
 
-CLIENT, SERVER, BOTH, EITHER = "클라이언트", "서버", "양쪽 필수", "양쪽 선택"
+CLIENT, SERVER, BOTH, EITHER = "클라이언트", "서버", "양쪽 필수", "한쪽 이상"
 UNKNOWN = Environment("—", "환경 정보가 없습니다.")
 ENVIRONMENTS = {
     "client_only": Environment(CLIENT, "클라이언트(내 컴퓨터)에만 설치하면 됩니다."),

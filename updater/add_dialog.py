@@ -97,7 +97,7 @@ class AddModDialog(ThreadRunner, QDialog):
         lay.addWidget(self.tree, 1)
         lay.addLayout(self._build_hint_row(
             "빨간색은 필수 의존 모드(미리 체크됨), 주황색은 선택 의존 모드입니다." if preset else
-            "모드를 체크하면 의존 모드도 함께 표시됩니다. 필수 의존 모드는 자동으로 체크됩니다."))
+            "필수 의존 모드는 자동으로 체크됩니다. 체크한 모드는 새로 검색해도 맨 위에 남습니다."))
         self.issue_box = IssueBox()
         lay.addWidget(self.issue_box)
         lay.addLayout(self._build_footer())
@@ -195,7 +195,7 @@ class AddModDialog(ThreadRunner, QDialog):
             return
         offset = self._offset + PAGE_SIZE if more else 0
         if not more:
-            self.tree.clear()
+            self._clear_results()
         self.search_btn.setEnabled(False)
         self.more_btn.setEnabled(False)
         self.status_label.setText("검색 중…")
@@ -203,6 +203,17 @@ class AddModDialog(ThreadRunner, QDialog):
                                            offset, PAGE_SIZE)
         self._start(self._search_worker,
                     done=self._on_search_done, failed=self._on_search_failed)
+
+    def _clear_results(self):
+        """이전 검색 결과를 지우되, 체크한 모드는 맨 위에 접어서 남김 (여러 번 검색해 한꺼번에 설치할 수 있게)."""
+        with self._quiet():
+            for i in reversed(range(self.tree.topLevelItemCount())):
+                item = self.tree.topLevelItem(i)
+                if item.checkState(self.COL_NAME) == Qt.Checked:
+                    item.setExpanded(False)
+                else:
+                    self.tree.takeTopLevelItem(i)
+        self.tree.scrollToTop()
 
     def _is_stale_search(self) -> bool:
         """검색 중에 새로 검색하면(Enter) 먼저 보낸 검색의 결과는 버림."""
@@ -213,7 +224,7 @@ class AddModDialog(ThreadRunner, QDialog):
             return
         self.search_btn.setEnabled(True)
         self.more_btn.setEnabled(True)
-        if not self.tree.topLevelItemCount():  # 새 검색이 실패하면 이어서 볼 결과가 없음
+        if not self._search_worker.offset:  # 새 검색이 실패하면 이어서 볼 결과가 없음
             self.more_btn.hide()
         self.status_label.setText(f"검색 실패: {msg.splitlines()[0] if msg else ''}")
 
@@ -225,7 +236,8 @@ class AddModDialog(ThreadRunner, QDialog):
         self._offset = offset  # 성공했을 때만 넘어가야 실패 후 '더 보기'가 페이지를 건너뛰지 않음
         with self._quiet():
             for hit in hits:
-                self.tree.addTopLevelItem(self._hit_item(hit))
+                if not self._top_item(hit["project_id"]):  # 체크해서 남아 있는 모드는 다시 넣지 않음
+                    self.tree.addTopLevelItem(self._hit_item(hit))
         shown = offset + len(hits)
         self.more_btn.setVisible(shown < total)
         self.status_label.setText(f"검색 결과 {total:,}개 중 {shown}개" if total else "검색 결과가 없습니다.")

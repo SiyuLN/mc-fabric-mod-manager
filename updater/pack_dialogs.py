@@ -143,7 +143,7 @@ class ImportDialog(ThreadRunner, QDialog):
         if plan.others:
             notes.append(f"목록에 없는 기존 모드 {len(plan.others)}개는 그대로 둡니다.")
         if pack.skipped:
-            notes.append(f"설정 파일 등 모드가 아닌 항목 {pack.skipped}개는 가져오지 않습니다.")
+            notes.append(f"설정 파일, 서버 전용 모드 등 {pack.skipped}개는 가져오지 않습니다.")
         notes.append("게임이 실행 중이면 먼저 종료하세요.")
         lay.addWidget(QLabel("\n".join(notes), objectName="muted"))
 

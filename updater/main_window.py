@@ -26,7 +26,7 @@ from .mods import LocalMod, Status
 from .pack_dialogs import ExportDialog, ImportDialog
 from .settings import AppSettings
 from .ui_common import BatchProgressBar, ThreadRunner, result_text, show_result, show_with_folder
-from .update_dialog import UpdateDialog
+from .update_dialog import UpdateDialog, is_change_only
 from .workers import BatchWorker, IconWorker, ScanWorker, TaskWorker, import_worker, update_worker
 
 WINDOW_SIZE = (1100, 680)
@@ -455,7 +455,9 @@ class MainWindow(ThreadRunner, QMainWindow):
             return
         self._save_settings()
         self._backup_dir = self._new_backup_dir()
-        self._start_batch(update_worker(mods, self._backup_dir), "업데이트 시작…", self._on_update_done)
+        self._change_only = is_change_only(mods)
+        self._start_batch(update_worker(mods, self._backup_dir),
+                          "버전 변경 시작…" if self._change_only else "업데이트 시작…", self._on_update_done)
 
     def _confirm_update(self, mods: list[LocalMod]) -> bool:
         issues = self.dep_index.versions.new_issues({m.path for m in mods})
@@ -463,9 +465,12 @@ class MainWindow(ThreadRunner, QMainWindow):
         return dialog.exec() == QDialog.Accepted
 
     def _on_update_done(self, ok: int, errors: list):
-        self._set_busy(False, f"업데이트 완료: 성공 {ok}, 실패 {len(errors)}")
-        show_result(self, "업데이트 결과", result_text(ok, "업데이트"), errors,
-                    self._backup_dir if ok else None)
+        if self._change_only:
+            name, text = "버전 변경", result_text(ok, "변경", "모드의 버전을")
+        else:
+            name, text = "업데이트", result_text(ok, "업데이트")
+        self._set_busy(False, f"{name} 완료: 성공 {ok}, 실패 {len(errors)}")
+        show_result(self, f"{name} 결과", text, errors, self._backup_dir if ok else None)
         self._scan()  # 결과 반영
 
     # ================================================================ 추가 / 삭제

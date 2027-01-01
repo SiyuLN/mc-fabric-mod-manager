@@ -97,8 +97,8 @@ def issues_text(issues: Iterable[VersionIssue], action: str, limit: int = 6) -> 
             + bullet_list([f"{i.mod.title}  →  {i.text}" for i in issues], limit))
 
 
-def result_text(ok: int, action: str) -> str:
-    return f"{ok}개 모드를 {action}했습니다." if ok else f"모드를 {action}하지 못했습니다."
+def result_text(ok: int, action: str, target: str = "모드를") -> str:
+    return f"{ok}개 {target} {action}했습니다." if ok else f"{target} {action}하지 못했습니다."
 
 
 def error_list(errors: list[tuple[str, str]], limit: int = 6, names: int = 5) -> str:

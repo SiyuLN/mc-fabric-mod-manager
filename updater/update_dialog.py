@@ -20,6 +20,11 @@ class _UpdateTable(NameTipMixin, QTreeWidget):
     """이름이 잘렸을 때만 이름 툴팁이 나오는 표."""
 
 
+def is_change_only(mods: list[LocalMod]) -> bool:
+    """모두 낮은 게임 버전용으로 바꾸는 것인지. (문구를 '업데이트' 대신 '버전 변경'으로)"""
+    return all(m.status is Status.CHANGE for m in mods)
+
+
 class UpdateDialog(QDialog):
     def __init__(self, parent, mods: list[LocalMod], icons: dict[str, QIcon], backup: bool,
                  issues: Collection[VersionIssue] = ()):
@@ -29,7 +34,7 @@ class UpdateDialog(QDialog):
 
         lay = dialog_layout(self)
         lower = sum(m.status is Status.CHANGE for m in mods)
-        change_only = lower == len(mods)  # 모두 낮은 게임 버전용으로 바꾸는 것
+        change_only = is_change_only(mods)
         action = "모드의 버전을 변경합니다." if change_only else "모드를 업데이트합니다."
         lay.addWidget(QLabel(f"{len(mods)}개 {action}", objectName="dialogTitle"))
 

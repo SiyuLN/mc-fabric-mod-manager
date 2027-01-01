@@ -7,7 +7,8 @@ from pathlib import Path
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QHeaderView, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
+    QTableWidgetItem,
 )
 
 from .dependencies import DependencyIndex
@@ -31,8 +32,9 @@ STATUS_ORDER = {s: i for i, s in enumerate((Status.DUPLICATE, Status.OUTDATED, S
 CHANGE_TIP = "설치된 모드보다 낮은 게임 버전을 선택했습니다.\n선택한 게임 버전용으로 바꾸려면 직접 체크하세요."
 TIP_LIMIT = 15  # 툴팁에 나열할 '사용하는 모드'의 최대 개수
 KIND_LABEL = {"required": "필수", "optional": "선택"}
-
-
+# 목록이 비어 있을 때의 안내
+EMPTY_HINT = "‘업데이트 확인’을 누르면 폴더의 모드가 여기에 표시됩니다."
+NO_OUTDATED_HINT = "업데이트할 모드가 없습니다."
 # 의존 관계 칸의 상태 → 글자색 (테마 색 이름)
 DEPS_OK, DEPS_NOTICE, DEPS_WARN = "muted", "notice", "warn"
 
@@ -83,14 +85,11 @@ def dependency_tooltip(mod: LocalMod, index: DependencyIndex, colors: dict | Non
     return "<p style='white-space:pre'>" + "<br>".join(lines) + "</p>"
 
 
-EMPTY_HINT = "‘업데이트 확인’을 누르면 폴더의 모드가 여기에 표시됩니다."
-NO_OUTDATED_HINT = "업데이트할 모드가 없습니다."
-
-
 class _HighlightDelegate(QStyledItemDelegate):
     """스타일시트가 칸 배경색(BackgroundRole)을 무시하므로 직접 칠합니다.
     선택된 행도 선택 배경을 직접 칠하고 '선택' 상태를 뺀 채 그려서, 글자색(의존 관계·상태 색)이 그대로 남습니다.
     (체크박스 칸은 선택할 수 없는 항목이라 이름 칸의 선택 여부를 봅니다.)"""
+    _selected = False  # 지금 그리는 칸이 선택된 행인지
 
     def paint(self, painter, option, index):
         table = self.parent()
@@ -109,8 +108,6 @@ class _HighlightDelegate(QStyledItemDelegate):
         if brush is not None:
             painter.fillRect(option.rect, brush)
         super().paint(painter, option, index)
-
-    _selected = False
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
@@ -134,6 +131,7 @@ class ModTable(LinkMixin, QTableWidget):
         super().__init__(0, len(self.HEADERS), parent)
         self._mods: list[LocalMod] = []
         self._index: DependencyIndex | None = None
+        self._game_version = ""  # 목록을 확인한 게임 버전
         self._blocked: dict[Path, VersionIssue] = {}   # 업데이트하면 충돌하는 모드와 그 이유
         self._icons: dict[str, QIcon] = {}             # project_id -> 아이콘 (스캔 간 유지)
         self._rows_by_project: dict[str, list[int]] = {}

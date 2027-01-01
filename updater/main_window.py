@@ -52,6 +52,7 @@ class MainWindow(ThreadRunner, QMainWindow):
         self._scan_prerelease = False     # 마지막으로 확인한 기준에 Alpha / Beta가 포함됐는지
         self._pending_prerelease = False  # 지금 확인 중인 기준 (성공하면 위로 옮김)
         self._backup_dir: Path | None = None
+        self._change_only = False  # 이번 업데이트가 모두 낮은 게임 버전용으로 바꾸는 것인지
         self._exported_count = 0
         self._import_gv = ""  # 가져온 목록 파일의 게임 버전
 
@@ -167,7 +168,9 @@ class MainWindow(ThreadRunner, QMainWindow):
                                               "다른 사람에게 보내거나 백업용으로 쓸 수 있습니다.\n"
                                               "‘업데이트 확인’ 후 사용할 수 있습니다.")
         self.export_btn.clicked.connect(self._export_pack)
-        self.legend_label = QLabel(objectName="muted", toolTip="목록에서 모드 하나를 선택하면 그 모드에 필요한 모드와\n그 모드를 사용하는 모드가 색으로 표시됩니다.")
+        self.legend_label = QLabel(objectName="muted",
+                                   toolTip="목록에서 모드 하나를 선택하면 그 모드에 필요한 모드와\n"
+                                           "그 모드를 사용하는 모드가 색으로 표시됩니다.")
         self.only_outdated = QCheckBox("업데이트 가능한 모드만 보기")
         self.only_outdated.toggled.connect(lambda on: self.table.set_outdated_only(on))
         self.summary_label = QLabel("", objectName="muted")
@@ -319,7 +322,8 @@ class MainWindow(ThreadRunner, QMainWindow):
             if self._scan_prerelease:
                 text += " (Alpha / Beta 포함)"
             selected = self.gv_combo.currentData()  # None = 자동 감지
-            if (selected and selected != self._checked_gv) or self.prerelease_check.isChecked() != self._scan_prerelease:
+            if (selected and selected != self._checked_gv
+                    or self.prerelease_check.isChecked() != self._scan_prerelease):
                 color = theme.THEMES[self.theme_name]["notice"]
                 text += f"<span style='color:{color}'>{RECHECK_TEXT.replace(' ', '&nbsp;')}</span>"
                 tip = ("목록과 모드 추가, 업데이트는 아직 이전에 확인한 기준을 따릅니다.\n"

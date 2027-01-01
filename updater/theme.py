@@ -44,11 +44,11 @@ THEMES: dict[str, dict] = {
         "alt_row": "#f8f9fb", "sel_bg": "#dcf5e6", "sel_text": "#111827",
         "popup_sel_bg": "#dcf5e6", "popup_sel_text": "#111827",
         "scroll": "#c9ced6", "scroll_hover": "#aab1bb", "tooltip_border": "#d3d8df",
-        "notice": "#d97706", "warn": "#c0392b", "warn_bg": "#fdecea", "warn_border": "#f5c2bd",
+        "notice": "#a85c05", "warn": "#c0392b", "warn_bg": "#fdecea", "warn_border": "#f5c2bd",
         "dep_bg": "#dbeafe", "user_bg": "#ede4fb", "dep_mark": "#3b82f6", "user_mark": "#8b5cf6",
         "danger": "#dc3545", "danger_hover": "#c82333",
-        "status": {Status.OUTDATED: "#c47600", Status.CHANGE: "#374151", Status.UP_TO_DATE: "#0f9d4f",
-                   Status.INCOMPATIBLE: "#d23c3c", Status.DUPLICATE: "#d23c3c", Status.UNKNOWN: "#7d8590"},
+        "status": {Status.OUTDATED: "#a85c05", Status.CHANGE: "#374151", Status.UP_TO_DATE: "#0c8141",
+                   Status.INCOMPATIBLE: "#d23c3c", Status.DUPLICATE: "#d23c3c", Status.UNKNOWN: "#6b7280"},
     },
 }
 

@@ -29,12 +29,12 @@ class UpdateDialog(QDialog):
     def __init__(self, parent, mods: list[LocalMod], icons: dict[str, QIcon], backup: bool,
                  issues: Collection[VersionIssue] = ()):
         super().__init__(parent)
-        self.setWindowTitle("업데이트")
+        change_only = is_change_only(mods)
+        self.setWindowTitle("버전 변경" if change_only else "업데이트")
         self.setMinimumWidth(620)
 
         lay = dialog_layout(self)
         lower = sum(m.status is Status.CHANGE for m in mods)
-        change_only = is_change_only(mods)
         action = "모드의 버전을 변경합니다." if change_only else "모드를 업데이트합니다."
         lay.addWidget(QLabel(f"{len(mods)}개 {action}", objectName="dialogTitle"))
 
